@@ -134,8 +134,11 @@ struct SilverDictApp {
     config: Config,
     left_tab: LeftTab,
     show_settings: bool,
+    show_find: bool,
+    article_find: String,
     status: String,
     search_id: egui::Id,
+    find_id: egui::Id,
 }
 
 impl SilverDictApp {
@@ -154,8 +157,11 @@ impl SilverDictApp {
             config: persisted.config,
             left_tab: LeftTab::Dictionaries,
             show_settings: false,
+            show_find: false,
+            article_find: String::new(),
             status: "Add a dictionary (.ifo, .index or .aar) to begin".to_string(),
             search_id: egui::Id::new("query"),
+            find_id: egui::Id::new("article_find"),
         }
     }
 
@@ -253,33 +259,39 @@ impl SilverDictApp {
         let mut open_link: Option<String> = None;
         let mut line: Vec<Seg> = Vec::new();
 
-        let flush = |ui: &mut egui::Ui, line: &mut Vec<Seg>, font_size: f32, open: &mut Option<String>| {
+        let find_query = self.article_find.clone();
+        let flush = |ui: &mut egui::Ui, line: &mut Vec<Seg>, font_size: f32, open: &mut Option<String>, find_query: &str| {
             if line.is_empty() {
                 return;
             }
             ui.horizontal_wrapped(|ui| {
                 for seg in line.drain(..) {
                     let Seg::Text(text) = seg else { continue };
-                    let mut rich = egui::RichText::new(&text.text).size(font_size);
-                    if text.bold {
-                        rich = rich.strong();
-                    }
-                    if text.italic {
-                        rich = rich.italics();
-                    }
-                    if let Some(color) = text.color {
-                        rich = rich.color(color);
-                    } else if text.link.is_some() {
-                        rich = rich.color(ui.visuals().hyperlink_color);
-                    }
-                    if let Some(href) = &text.link {
-                        rich = rich.underline();
-                        let response = ui.add(egui::Label::new(rich).sense(egui::Sense::click()));
-                        if response.clicked() {
-                            *open = Some(href.clone());
+                    for piece in expand_find_match(text, &find_query) {
+                        let mut rich = egui::RichText::new(&piece.seg.text).size(font_size);
+                        if piece.seg.bold {
+                            rich = rich.strong();
                         }
-                    } else {
-                        ui.label(rich);
+                        if piece.seg.italic {
+                            rich = rich.italics();
+                        }
+                        if let Some(color) = piece.seg.color {
+                            rich = rich.color(color);
+                        } else if piece.seg.link.is_some() {
+                            rich = rich.color(ui.visuals().hyperlink_color);
+                        }
+                        if piece.highlight {
+                            rich = rich.background_color(egui::Color32::from_rgb(255, 227, 86));
+                        }
+                        if let Some(href) = &piece.seg.link {
+                            rich = rich.underline();
+                            let response = ui.add(egui::Label::new(rich).sense(egui::Sense::click()));
+                            if response.clicked() {
+                                *open = Some(href.clone());
+                            }
+                        } else {
+                            ui.label(rich);
+                        }
                     }
                 }
             });
@@ -289,11 +301,11 @@ impl SilverDictApp {
         for seg in &article {
             match seg {
                 Seg::Break => {
-                    flush(ui, &mut line, self.config.font_size, &mut open_link);
+                    flush(ui, &mut line, self.config.font_size, &mut open_link, &find_query);
                     ui.add_space(4.0);
                 }
                 Seg::Image(src) => {
-                    flush(ui, &mut line, self.config.font_size, &mut open_link);
+                    flush(ui, &mut line, self.config.font_size, &mut open_link, &find_query);
                     self.render_image(ui, src);
                     ui.add_space(4.0);
                 }
@@ -305,7 +317,7 @@ impl SilverDictApp {
                                 part_seg.text = part.to_string();
                                 line.push(Seg::Text(part_seg));
                             }
-                            flush(ui, &mut line, self.config.font_size, &mut open_link);
+                            flush(ui, &mut line, self.config.font_size, &mut open_link, &find_query);
                         }
                     } else {
                         line.push(seg.clone());
@@ -313,7 +325,7 @@ impl SilverDictApp {
                 }
             }
         }
-        flush(ui, &mut line, self.config.font_size, &mut open_link);
+        flush(ui, &mut line, self.config.font_size, &mut open_link, &find_query);
         self.article = article;
         open_link
     }
@@ -388,10 +400,19 @@ impl SilverDictApp {
 
 impl eframe::App for SilverDictApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Global shortcut: Ctrl+L focuses the search box
+        // Global shortcuts: Ctrl+L focuses search, Ctrl+F opens article find
         let ctrl_l = egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::L);
         if ctx.input_mut(|i| i.consume_shortcut(&ctrl_l)) {
             ctx.memory_mut(|m| m.request_focus(self.search_id));
+        }
+        let ctrl_f = egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::F);
+        if ctx.input_mut(|i| i.consume_shortcut(&ctrl_f)) {
+            self.show_find = true;
+            ctx.memory_mut(|m| m.request_focus(self.find_id));
+        }
+        if ui_wants_escape_clear(ctx, self.show_find) {
+            self.show_find = false;
+            self.article_find.clear();
         }
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
@@ -422,6 +443,34 @@ impl eframe::App for SilverDictApp {
                     && !self.results.is_empty()
                 {
                     self.lookup_and_show(0);
+                }
+                if ui.button("🔍").on_hover_text("Find in article (Ctrl+F)").clicked() {
+                    self.show_find = !self.show_find;
+                    if self.show_find {
+                        ctx.memory_mut(|m| m.request_focus(self.find_id));
+                    }
+                }
+                if self.show_find {
+                    ui.separator();
+                    let matches = count_article_matches(&self.article, &self.article_find);
+                    let find_response = ui.add(
+                        egui::TextEdit::singleline(&mut self.article_find)
+                            .id(self.find_id)
+                            .desired_width(140.0)
+                            .hint_text("Find…"),
+                    );
+                    if !self.article_find.is_empty() {
+                        ui.label(if matches == 0 {
+                            "no matches".to_string()
+                        } else {
+                            format!("{matches} matches")
+                        });
+                    }
+                    if ui.button("✕").on_hover_text("Close find (Esc)").clicked() {
+                        self.show_find = false;
+                        self.article_find.clear();
+                    }
+                    let _ = find_response;
                 }
             });
         });
@@ -568,6 +617,103 @@ fn decode_image(bytes: &[u8]) -> Option<egui::ColorImage> {
     let rgba = image.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     Some(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+}
+
+/// True when Esc was pressed while find is open.
+fn ui_wants_escape_clear(ctx: &egui::Context, show_find: bool) -> bool {
+    show_find && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
+struct FindPiece {
+    seg: html::RichSeg,
+    highlight: bool,
+}
+
+/// Splits a rich segment into pieces at (case-insensitive) query
+/// boundaries, marking matched parts. Handles Unicode case folding
+/// (e.g. ß expands to ss) by lowering each original char and mapping
+/// back to original byte offsets.
+fn expand_find_match(seg: html::RichSeg, query: &str) -> Vec<FindPiece> {
+    let query_chars: Vec<char> = query.to_lowercase().chars().collect();
+    if query_chars.is_empty() {
+        return vec![FindPiece { seg, highlight: false }];
+    }
+    let mut lowered: Vec<char> = Vec::with_capacity(seg.text.len());
+    let mut offsets: Vec<usize> = Vec::with_capacity(seg.text.len());
+    for (byte, c) in seg.text.char_indices() {
+        for lc in c.to_lowercase() {
+            lowered.push(lc);
+            offsets.push(byte);
+        }
+    }
+    let byte_after = |lowered_index: usize| -> usize {
+        if lowered_index < offsets.len() {
+            offsets[lowered_index]
+        } else {
+            seg.text.len()
+        }
+    };
+
+    let mut pieces = Vec::new();
+    let mut src_byte = 0usize;
+    let mut i = 0;
+    while i + query_chars.len() <= lowered.len() {
+        if lowered[i..i + query_chars.len()] == query_chars[..] {
+            let match_start = offsets[i];
+            let match_end = byte_after(i + query_chars.len());
+            let prefix = &seg.text[src_byte..match_start];
+            if !prefix.is_empty() {
+                let mut prefix_seg = seg.clone();
+                prefix_seg.text = prefix.to_string();
+                pieces.push(FindPiece { seg: prefix_seg, highlight: false });
+            }
+            let mut match_seg = seg.clone();
+            match_seg.text = seg.text[match_start..match_end].to_string();
+            pieces.push(FindPiece { seg: match_seg, highlight: true });
+            src_byte = match_end;
+            i += query_chars.len();
+        } else {
+            i += 1;
+        }
+    }
+    let tail = &seg.text[src_byte..];
+    if !tail.is_empty() {
+        let mut tail_seg = seg.clone();
+        tail_seg.text = tail.to_string();
+        pieces.push(FindPiece { seg: tail_seg, highlight: false });
+    }
+    pieces
+}
+
+fn count_article_matches(article: &[Seg], query: &str) -> usize {
+    let query_chars: Vec<char> = query.to_lowercase().chars().collect();
+    if query_chars.is_empty() {
+        return 0;
+    }
+    article
+        .iter()
+        .filter_map(|s| match s {
+            Seg::Text(text) => Some(text.text.clone()),
+            _ => None,
+        })
+        .map(|text| {
+            let chars: Vec<char> = text.to_lowercase().chars().collect();
+            if chars.len() < query_chars.len() {
+                return 0;
+            }
+            let mut count = 0;
+            let mut i = 0;
+            while i + query_chars.len() <= chars.len() {
+                if chars[i..i + query_chars.len()] == query_chars[..] {
+                    count += 1;
+                    i += query_chars.len();
+                } else {
+                    i += 1;
+                }
+            }
+            count
+        })
+        .sum()
 }
 
 /// Percent-decode a gdlookup link target (+ means space).
