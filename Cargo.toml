@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/goldendict-core",
+    "crates/goldendict",
+]
+
+[workspace.package]
+version = "1.5.1"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/goldendict/goldendict"
+
+[profile.release]
+lto = true

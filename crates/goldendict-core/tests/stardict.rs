@@ -1,0 +1,96 @@
+//! End-to-end StarDict loading test with a synthetic fixture dictionary.
+
+use goldendict_core::stardict::StardictDictionary;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn unique_temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "goldendict-test-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write_fixture(dir: &Path) -> PathBuf {
+    // .dict payloads (sametypesequence='m' => zero-terminated text)
+    let articles: [&[u8]; 2] = [
+        b"The definition of hello.\0",
+        b"The definition of world.\0",
+    ];
+
+    let mut dict_data = Vec::new();
+    let mut offsets = Vec::new();
+    for article in articles {
+        offsets.push(dict_data.len() as u32);
+        dict_data.extend_from_slice(article);
+    }
+
+    // .idx: word\0 + BE offset + BE size
+    let mut idx_data = Vec::new();
+    for (i, word) in ["hello", "world"].iter().enumerate() {
+        idx_data.extend_from_slice(word.as_bytes());
+        idx_data.push(0);
+        idx_data.extend_from_slice(&offsets[i].to_be_bytes());
+        idx_data.extend_from_slice(&(articles[i].len() as u32).to_be_bytes());
+    }
+
+    // .syn: "hi" is a synonym of the first article (index 0)
+    let mut syn_data = Vec::new();
+    syn_data.extend_from_slice(b"hi\0");
+    syn_data.extend_from_slice(&0u32.to_be_bytes());
+
+    let ifo = format!(
+        "StarDict's dict ifo file\nversion=2.4.2\nwordcount=2\nsynwordcount=1\nidxfilesize={}\nsametypesequence=m\nbookname=TestDict\n",
+        idx_data.len()
+    );
+
+    let ifo_path = dir.join("test.ifo");
+    fs::write(&ifo_path, ifo).unwrap();
+    fs::write(dir.join("test.idx"), &idx_data).unwrap();
+    fs::write(dir.join("test.dict"), &dict_data).unwrap();
+    fs::write(dir.join("test.syn"), &syn_data).unwrap();
+    ifo_path
+}
+
+#[test]
+fn load_and_lookup() {
+    let dir = unique_temp_dir("load");
+    let ifo_path = write_fixture(&dir);
+
+    let dict = StardictDictionary::load(&ifo_path).unwrap();
+    assert_eq!(dict.name(), "TestDict");
+    assert_eq!(dict.word_count(), 2);
+
+    // Exact lookup, case- and diacritic-insensitive via folding
+    let hits = dict.lookup_exact("HELLO");
+    assert_eq!(hits.len(), 1);
+    let article = dict.article(hits[0]);
+    assert!(article.contains("definition of hello"), "article was: {article}");
+
+    // Synonym resolution
+    let syn_hits = dict.lookup_exact("hi");
+    assert_eq!(syn_hits.len(), 1);
+    assert!(dict.article(syn_hits[0]).contains("definition of hello"));
+
+    // Prefix search
+    let prefix = dict.search_prefix(&goldendict_core::folding::apply("wo", false), 10);
+    assert_eq!(prefix, vec!["world".to_string()]);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn missing_companion_files() {
+    let dir = unique_temp_dir("missing");
+    let ifo_path = dir.join("broken.ifo");
+    fs::write(&ifo_path, "StarDict's dict ifo file\nversion=2.4.2\nwordcount=0\n").unwrap();
+    let err = StardictDictionary::load(&ifo_path).unwrap_err();
+    assert!(err.to_string().contains(".idx"), "unexpected error: {err}");
+    fs::remove_dir_all(&dir).ok();
+}
