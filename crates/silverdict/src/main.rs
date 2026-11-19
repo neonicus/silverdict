@@ -21,8 +21,37 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "SilverDict",
         options,
-        Box::new(|cc| Ok(Box::new(SilverDictApp::new(cc)))),
+        Box::new(|cc| {
+            install_cjk_font(&cc.egui_ctx);
+            Ok(Box::new(SilverDictApp::new(cc)))
+        }),
     )
+}
+
+/// Installs a Windows CJK font as an egui fallback so Chinese/Japanese/
+/// Korean text renders. Silently keeps egui defaults if none is found.
+fn install_cjk_font(ctx: &egui::Context) {
+    const CANDIDATES: &[&str] = &[
+        "msyh.ttc", "msyhbd.ttc", "simsun.ttc", "mingliub.ttc", "msgothic.ttc",
+        "meiryo.ttc", "simhei.ttf", "malgun.ttf",
+    ];
+    for candidate in CANDIDATES {
+        let path = std::path::Path::new(r"C:\Windows\Fonts").join(candidate);
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let mut fonts = egui::FontDefinitions::default();
+        fonts
+            .font_data
+            .insert("cjk_fallback".to_string(), egui::FontData::from_owned(bytes).into());
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts
+                .families
+                .get_mut(&family)
+                .unwrap()
+                .push("cjk_fallback".to_string());
+        }
+        ctx.set_fonts(fonts);
+        return;
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -88,6 +117,7 @@ struct SilverDictApp {
     history: Vec<String>,
     favorites: HashSet<String>,
     textures: std::collections::HashMap<String, egui::TextureHandle>,
+    audio_stream: Option<rodio::OutputStream>,
     config: Config,
     left_tab: LeftTab,
     show_settings: bool,
@@ -107,6 +137,7 @@ impl SilverDictApp {
             history: persisted.history,
             favorites: persisted.favorites.into_iter().collect(),
             textures: std::collections::HashMap::new(),
+            audio_stream: None,
             config: persisted.config,
             left_tab: LeftTab::Dictionaries,
             show_settings: false,
@@ -272,6 +303,38 @@ impl SilverDictApp {
         flush(ui, &mut line, self.config.font_size, &mut open_link);
         self.article = article;
         open_link
+    }
+
+    fn play_audio(&mut self, name: &str) {
+        let name = url_decode(name);
+        let bytes = self.dictionaries.iter().find_map(|loaded| {
+            loaded
+                .dict
+                .resource(&name)
+                .or_else(|| name.rsplit('/').next().and_then(|base| loaded.dict.resource(base)))
+        });
+        let Some(bytes) = bytes else {
+            self.status = format!("Audio resource not found: {name}");
+            return;
+        };
+        if self.audio_stream.is_none() {
+            self.audio_stream = rodio::OutputStreamBuilder::open_default_stream().ok();
+        }
+        let Some(stream) = &self.audio_stream else {
+            self.status = "No audio output device available".to_string();
+            return;
+        };
+        match rodio::Decoder::new(std::io::Cursor::new(bytes)) {
+            Ok(source) => {
+                let sink = rodio::Sink::connect_new(stream.mixer());
+                sink.append(source);
+                sink.detach();
+                self.status = format!("Playing {name}");
+            }
+            Err(err) => {
+                self.status = format!("Cannot decode audio {name}: {err}");
+            }
+        }
     }
 
     fn render_image(&mut self, ui: &mut egui::Ui, src: &str) {
@@ -453,7 +516,9 @@ impl eframe::App for SilverDictApp {
                 });
                 egui::ScrollArea::vertical().show(&mut columns[1], |ui| {
                     if let Some(link) = self.render_article(ui) {
-                        if let Some(word) = link.strip_prefix("gdlookup://localhost/") {
+                        if link.starts_with("gdau://") {
+                            self.play_audio(&link["gdau://".len()..]);
+                        } else if let Some(word) = link.strip_prefix("gdlookup://localhost/") {
                             let decoded = url_decode(word);
                             self.lookup_word(&decoded);
                         } else if link.starts_with("http://") || link.starts_with("https://") {

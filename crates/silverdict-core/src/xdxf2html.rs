@@ -237,10 +237,11 @@ fn emit_element(el: &ElementRef, out: &mut String) {
             return;
         }
         if is_sound(&filename) {
-            push_open(out, "span", &[("class", "xdxf_wav")]);
-            out.push_str("[audio: ");
+            let href = format!("gdau://{filename}");
+            push_open(out, "a", &[("href", &href), ("class", "xdxf_wav")]);
+            out.push_str("\u{25B6} "); // play triangle
             out.push_str(&escape_text(&filename));
-            out.push_str("]</span>");
+            out.push_str("</a>");
             return;
         }
         push_open(out, "span", &[("class", "xdxf_rref")]);
@@ -350,7 +351,7 @@ mod tests {
         let html = convert_stardict("<rref>pic.png</rref>");
         assert!(html.contains("<img"), "got {html}");
         let html2 = convert_stardict("<rref>sound.mp3</rref>");
-        assert!(html2.contains("[audio: sound.mp3]"), "got {html2}");
+        assert!(html2.contains("gdau://sound.mp3"), "got {html2}");
     }
 
     #[test]

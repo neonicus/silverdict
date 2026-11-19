@@ -20,4 +20,5 @@ serde_json = "1"
 dirs = "6"
 webbrowser = "1"
 regex = "1"
+rodio = "0.21"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
