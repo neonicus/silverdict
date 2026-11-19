@@ -463,10 +463,7 @@ fn handle_resource(type_byte: u8, resource: &[u8]) -> String {
             format!("<div class=\"sdct_l\">{}</div>", htmlescape::preformat(&decoded, false))
         }
         b'h' => format!("<div class=\"sdct_h\">{text}</div>"),
-        b'x' => format!(
-            "<div class=\"sdct_x\"><pre>{}</pre></div>",
-            htmlescape::escape(&text)
-        ),
+        b'x' => crate::xdxf2html::convert_stardict(&text),
         b'g' => format!(
             "<div class=\"sdct_g\">{}</div>",
             pango_to_html(&text)

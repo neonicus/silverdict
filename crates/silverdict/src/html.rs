@@ -183,7 +183,11 @@ fn apply_tag(tag_body: &str, state: &mut RichSeg, out: &mut Vec<Seg>) {
     match name.as_str() {
         "b" | "strong" => state.bold = !closing,
         "i" | "em" => state.italic = !closing,
-        "br" | "hr" => out.push(Seg::Break),
+        "br" | "hr" => {
+            if !closing {
+                out.push(Seg::Break);
+            }
+        }
         "div" | "p" | "tr" | "li" | "table" | "ul" | "ol" | "dl" => {
             if closing {
                 out.push(Seg::Break);

@@ -10,6 +10,7 @@ pub mod htmlescape;
 pub mod wildcard;
 pub mod stardict;
 pub mod dictd;
+pub mod xdxf2html;
 mod dictionary;
 
 pub use dictionary::{load_dictionary, Dictionary, LoadError, DICTIONARY_FILTERS};
