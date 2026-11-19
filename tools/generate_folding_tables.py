@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # Converts GoldenDict's generated C++ Unicode tables into Rust source.
 # Reads:  inc_case_folding.hh  inc_diacritic_folding.hh  folding.cc
-# Writes: crates/goldendict-core/src/folding_tables.rs
+# Writes: crates/silverdict-core/src/folding_tables.rs
 import re, sys, pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-OUT = ROOT / "crates/goldendict-core/src/folding_tables.rs"
+OUT = ROOT / "crates/silverdict-core/src/folding_tables.rs"
 
 def read(name):
     return (ROOT / name).read_text(encoding="utf-8").splitlines()

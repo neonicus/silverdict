@@ -1042,24 +1042,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "goldendict"
-version = "1.5.1"
-dependencies = [
- "eframe",
- "egui",
- "goldendict-core",
- "rfd",
-]
-
-[[package]]
-name = "goldendict-core"
-version = "1.5.1"
-dependencies = [
- "encoding_rs",
- "flate2",
-]
-
-[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2212,6 +2194,24 @@ checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
  "errno",
  "libc",
+]
+
+[[package]]
+name = "silverdict"
+version = "1.5.1"
+dependencies = [
+ "eframe",
+ "egui",
+ "rfd",
+ "silverdict-core",
+]
+
+[[package]]
+name = "silverdict-core"
+version = "1.5.1"
+dependencies = [
+ "encoding_rs",
+ "flate2",
 ]
 
 [[package]]

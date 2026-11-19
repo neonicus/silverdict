@@ -1,0 +1,11 @@
+[package]
+name = "silverdict-core"
+description = "SilverDict dictionary engine — Rust port of the GoldenDict engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+flate2 = "1"
+encoding_rs = "0.8"

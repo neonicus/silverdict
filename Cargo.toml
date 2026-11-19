@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/goldendict-core",
-    "crates/goldendict",
+    "crates/silverdict-core",
+    "crates/silverdict",
 ]
 
 [workspace.package]

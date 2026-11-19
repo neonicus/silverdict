@@ -13,7 +13,7 @@ debug/
 build/
 release/
 tmp/
-goldendict
+/goldendict
 winlibs/lib32-48/
 
 Makefile

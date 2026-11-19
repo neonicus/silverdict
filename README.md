@@ -14,15 +14,15 @@ First, clone this repository, e.g.:
 
 And then:
 
-    cd goldendict && cargo build --release
+    cd silverdict && cargo build --release
 
 The binary is produced as `target/release/goldendict`.
 
 ### Workspace layout
 
-* `crates/goldendict-core` — the dictionary engine as a library: Unicode folding,
+* `crates/silverdict-core` — the dictionary engine as a library: Unicode folding,
   HTML escaping, wildcard handling and the StarDict (.ifo/.idx/.syn/.dict) reader.
-* `crates/goldendict` — the egui/eframe desktop application (starter skeleton;
+* `crates/silverdict` — the egui/eframe desktop application (starter skeleton;
   only StarDict dictionaries and plain-text article display are implemented so far).
 * `tools/generate_folding_tables.py` — regenerates `folding_tables.rs` from the
   original C++ Unicode tables kept in `backup/`.
@@ -38,7 +38,7 @@ incrementally, module by module. See git history for the original files.
 
 Installation is an optional step since the built binary can be used as-is without installation. You can install via:
 
-    cargo install --path crates/goldendict
+    cargo install --path crates/silverdict
 
 ## License
 
