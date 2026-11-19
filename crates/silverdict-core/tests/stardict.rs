@@ -1,6 +1,7 @@
 //! End-to-end StarDict loading test with a synthetic fixture dictionary.
 
 use silverdict_core::stardict::StardictDictionary;
+use silverdict_core::Dictionary;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -82,6 +83,31 @@ fn load_and_lookup() {
     let prefix = dict.search_prefix(&silverdict_core::folding::apply("wo", false), 10);
     assert_eq!(prefix, vec!["world".to_string()]);
 
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn resource_zip_lookup() {
+    use std::io::Write;
+    let dir = unique_temp_dir("resource");
+    let ifo_path = write_fixture(&dir);
+
+    // Build a res.zip with one image entry
+    let pic_bytes: &[u8] = b"\x89PNG\r\n\x1a\nfakeimage";
+    let zip_file = fs::File::create(dir.join("res.zip")).unwrap();
+    let mut zip_writer = zip::ZipWriter::new(zip_file);
+    let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+    zip_writer.start_file("pic.png", options).unwrap();
+    zip_writer.write_all(pic_bytes).unwrap();
+    zip_writer.finish().unwrap();
+
+    let dict = StardictDictionary::load(&ifo_path).unwrap();
+    assert_eq!(dict.resource("pic.png").as_deref(), Some(pic_bytes));
+    // Case-insensitive + basename fallback
+    assert_eq!(dict.resource("PIC.PNG").as_deref(), Some(pic_bytes));
+    assert!(dict.resource("missing.png").is_none());
+
+    drop(dict);
     fs::remove_dir_all(&dir).ok();
 }
 

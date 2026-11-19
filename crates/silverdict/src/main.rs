@@ -87,6 +87,7 @@ struct SilverDictApp {
     article: Vec<Seg>,
     history: Vec<String>,
     favorites: HashSet<String>,
+    textures: std::collections::HashMap<String, egui::TextureHandle>,
     config: Config,
     left_tab: LeftTab,
     show_settings: bool,
@@ -105,6 +106,7 @@ impl SilverDictApp {
             article: Vec::new(),
             history: persisted.history,
             favorites: persisted.favorites.into_iter().collect(),
+            textures: std::collections::HashMap::new(),
             config: persisted.config,
             left_tab: LeftTab::Dictionaries,
             show_settings: false,
@@ -203,7 +205,7 @@ impl SilverDictApp {
         }
     }
 
-    fn render_article(&self, ui: &mut egui::Ui) -> Option<String> {
+    fn render_article(&mut self, ui: &mut egui::Ui) -> Option<String> {
         let mut open_link: Option<String> = None;
         let mut line: Vec<Seg> = Vec::new();
 
@@ -239,10 +241,16 @@ impl SilverDictApp {
             });
         };
 
-        for seg in &self.article {
+        let article = std::mem::take(&mut self.article);
+        for seg in &article {
             match seg {
                 Seg::Break => {
                     flush(ui, &mut line, self.config.font_size, &mut open_link);
+                    ui.add_space(4.0);
+                }
+                Seg::Image(src) => {
+                    flush(ui, &mut line, self.config.font_size, &mut open_link);
+                    self.render_image(ui, src);
                     ui.add_space(4.0);
                 }
                 Seg::Text(t) => {
@@ -262,7 +270,43 @@ impl SilverDictApp {
             }
         }
         flush(ui, &mut line, self.config.font_size, &mut open_link);
+        self.article = article;
         open_link
+    }
+
+    fn render_image(&mut self, ui: &mut egui::Ui, src: &str) {
+        let name = src.strip_prefix("bres://").unwrap_or(src).to_string();
+        let key = name.to_ascii_lowercase();
+        let texture = match self.textures.get(&key) {
+            Some(texture) => texture.clone(),
+            None => {
+                let bytes = self
+                    .dictionaries
+                    .iter()
+                    .find_map(|loaded| {
+                        loaded
+                            .dict
+                            .resource(&name)
+                            .or_else(|| name.rsplit('/').next().and_then(|base| loaded.dict.resource(base)))
+                    });
+                let texture = bytes
+                    .and_then(|bytes| decode_image(&bytes))
+                    .map(|image| ui.ctx().load_texture(&name, image, egui::TextureOptions::LINEAR));
+                match texture {
+                    Some(texture) => {
+                        self.textures.insert(key.clone(), texture.clone());
+                        texture
+                    }
+                    None => {
+                        ui.label(egui::RichText::new(format!("[image: {name}]")).weak());
+                        return;
+                    }
+                }
+            }
+        };
+        let size = texture.size_vec2();
+        let scale = (420.0 / size.x).min(300.0 / size.y).min(1.0);
+        ui.image((texture.id(), size * scale));
     }
 }
 
@@ -438,6 +482,14 @@ impl eframe::App for SilverDictApp {
             self.persist();
         }
     }
+}
+
+/// Decode image bytes to an egui ColorImage.
+fn decode_image(bytes: &[u8]) -> Option<egui::ColorImage> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let rgba = image.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Some(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
 }
 
 /// Percent-decode a gdlookup link target (+ means space).

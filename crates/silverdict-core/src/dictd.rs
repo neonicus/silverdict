@@ -96,6 +96,7 @@ struct Entry {
 #[derive(Debug)]
 pub struct DictdDictionary {
     name: String,
+    index_path: PathBuf,
     dict_data: Vec<u8>,
     entries: Vec<Entry>,
     /// (folded word, index into `entries`), sorted — includes 4th-column original-case keys.
@@ -200,11 +201,15 @@ impl DictdDictionary {
 
         let name = name_hint.unwrap_or_else(|| stem.to_string());
 
-        Ok(Self { name, dict_data, entries, lookup })
+        Ok(Self { name, index_path: index_path.to_path_buf(), dict_data, entries, lookup })
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn index_path(&self) -> &Path {
+        &self.index_path
     }
 
     pub fn word_count(&self) -> usize {

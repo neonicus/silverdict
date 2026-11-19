@@ -19,6 +19,9 @@ pub trait Dictionary: std::fmt::Debug {
 
     /// Renders the article at `index` (as returned by `lookup_exact`) to HTML.
     fn article(&self, index: usize) -> String;
+
+    /// Reads an embedded resource (image/audio) by filename.
+    fn resource(&self, name: &str) -> Option<Vec<u8>>;
 }
 
 impl Dictionary for StardictDictionary {
@@ -37,6 +40,9 @@ impl Dictionary for StardictDictionary {
     fn article(&self, index: usize) -> String {
         StardictDictionary::article(self, index)
     }
+    fn resource(&self, name: &str) -> Option<Vec<u8>> {
+        crate::resource::stardict_resource(self.ifo_path(), name)
+    }
 }
 
 impl Dictionary for DictdDictionary {
@@ -54,6 +60,9 @@ impl Dictionary for DictdDictionary {
     }
     fn article(&self, index: usize) -> String {
         DictdDictionary::article(self, index)
+    }
+    fn resource(&self, name: &str) -> Option<Vec<u8>> {
+        crate::resource::dictd_resource(self.index_path(), name)
     }
 }
 

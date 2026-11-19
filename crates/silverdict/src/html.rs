@@ -24,6 +24,8 @@ impl Default for RichSeg {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Seg {
     Text(RichSeg),
+    /// Embedded image; payload is the resource filename (e.g. "bres://pic.png").
+    Image(String),
     /// Paragraph/line break.
     Break,
 }
@@ -202,10 +204,15 @@ fn apply_tag(tag_body: &str, state: &mut RichSeg, out: &mut Vec<Seg>) {
         }
         "img" => {
             if !closing {
-                let note = attr(tag_body, "alt")
-                    .map(|alt| format!("[image: {alt}]"))
-                    .unwrap_or_else(|| "[image]".to_string());
-                push_plain(out, state, &note);
+                match attr(tag_body, "src") {
+                    Some(src) => out.push(Seg::Image(src.to_string())),
+                    None => {
+                        let note = attr(tag_body, "alt")
+                            .map(|alt| format!("[image: {alt}]"))
+                            .unwrap_or_else(|| "[image]".to_string());
+                        push_plain(out, state, &note);
+                    }
+                }
             }
         }
         "a" => {
@@ -267,7 +274,7 @@ mod tests {
         segs.iter()
             .filter_map(|s| match s {
                 Seg::Text(t) => Some(t.text.clone()),
-                Seg::Break => None,
+                Seg::Break | Seg::Image(_) => None,
             })
             .collect()
     }

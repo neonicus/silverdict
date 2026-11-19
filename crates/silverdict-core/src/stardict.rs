@@ -223,6 +223,7 @@ fn parse_syn(data: &[u8]) -> Vec<(String, u32)> {
 #[derive(Debug)]
 pub struct StardictDictionary {
     ifo: Ifo,
+    pub ifo_path: PathBuf,
     name: String,
     dict_data: Vec<u8>,
     /// Entries sorted by folded headword.
@@ -311,11 +312,15 @@ impl StardictDictionary {
             ifo.bookname.clone()
         };
 
-        Ok(Self { ifo, name, dict_data, entries, lookup })
+        Ok(Self { ifo, ifo_path: ifo_path.to_path_buf(), name, dict_data, entries, lookup })
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn ifo_path(&self) -> &Path {
+        &self.ifo_path
     }
 
     pub fn ifo(&self) -> &Ifo {
