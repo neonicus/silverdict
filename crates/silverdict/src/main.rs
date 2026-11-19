@@ -1,59 +1,142 @@
 //! SilverDict — Rust port of GoldenDict.
 //!
-//! Early milestone: load StarDict dictionaries, search headwords with
-//! full GoldenDict Unicode folding, display articles as plain text.
+//! Load StarDict (.ifo) and Dictd (.index) dictionaries, search with
+//! GoldenDict-compatible Unicode folding, read articles with basic
+//! markup (bold/italic/color/links).
+
+mod html;
 
 use eframe::egui;
-use silverdict_core::folding;
-use silverdict_core::htmlescape;
+use html::{parse_article, Seg};
+use serde::{Deserialize, Serialize};
 use silverdict_core::{load_dictionary, Dictionary, DICTIONARY_FILTERS};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 720.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]),
         ..Default::default()
     };
     eframe::run_native(
         "SilverDict",
         options,
-        Box::new(|_cc| Ok(Box::new(SilverDictApp::default()))),
+        Box::new(|cc| Ok(Box::new(SilverDictApp::new(cc)))),
     )
 }
 
-struct SilverDictApp {
-    dictionaries: Vec<Box<dyn Dictionary>>,
-    query: String,
-    /// (dictionary index, headword)
-    results: Vec<(usize, String)>,
-    selected: Option<usize>,
-    article_text: String,
-    status: String,
+#[derive(Serialize, Deserialize, Clone)]
+struct Config {
+    font_size: f32,
+    max_results: usize,
 }
 
-impl Default for SilverDictApp {
+impl Default for Config {
     fn default() -> Self {
+        Self { font_size: 17.0, max_results: 150 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Persisted {
+    config: Config,
+    history: Vec<String>,
+    favorites: Vec<String>,
+}
+
+fn persist_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("SilverDict").join("settings.json"))
+}
+
+fn load_persisted() -> Persisted {
+    persist_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_persisted(state: &Persisted) {
+    if let Some(path) = persist_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(state) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+}
+
+struct LoadedDict {
+    dict: Box<dyn Dictionary>,
+    enabled: bool,
+}
+
+#[derive(PartialEq)]
+enum LeftTab {
+    Dictionaries,
+    History,
+    Favorites,
+}
+
+struct SilverDictApp {
+    dictionaries: Vec<LoadedDict>,
+    query: String,
+    results: Vec<(usize, String)>,
+    selected: Option<usize>,
+    article: Vec<Seg>,
+    history: Vec<String>,
+    favorites: HashSet<String>,
+    config: Config,
+    left_tab: LeftTab,
+    show_settings: bool,
+    status: String,
+    search_id: egui::Id,
+}
+
+impl SilverDictApp {
+    fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+        let persisted = load_persisted();
         Self {
             dictionaries: Vec::new(),
             query: String::new(),
             results: Vec::new(),
             selected: None,
-            article_text: String::new(),
-            status: "Add a StarDict (.ifo) dictionary to begin".to_string(),
+            article: Vec::new(),
+            history: persisted.history,
+            favorites: persisted.favorites.into_iter().collect(),
+            config: persisted.config,
+            left_tab: LeftTab::Dictionaries,
+            show_settings: false,
+            status: "Add a dictionary (.ifo or .index) to begin".to_string(),
+            search_id: egui::Id::new("query"),
         }
     }
-}
 
-impl SilverDictApp {
+    fn persist(&self) {
+        save_persisted(&Persisted {
+            config: self.config.clone(),
+            history: self.history.clone(),
+            favorites: self.favorites.iter().cloned().collect(),
+        });
+    }
+
+    fn record_history(&mut self, headword: &str) {
+        if headword.is_empty() {
+            return;
+        }
+        self.history.retain(|h| h != headword);
+        self.history.insert(0, headword.to_string());
+        if self.history.len() > 200 {
+            self.history.truncate(200);
+        }
+        self.persist();
+    }
+
     fn add_dictionary(&mut self, path: PathBuf) {
         match load_dictionary(&path) {
             Ok(dict) => {
-                self.status = format!(
-                    "Loaded '{}' ({} headwords)",
-                    dict.name(),
-                    dict.word_count()
-                );
-                self.dictionaries.push(dict);
+                self.status = format!("Loaded '{}' ({} headwords)", dict.name(), dict.word_count());
+                self.dictionaries.push(LoadedDict { dict, enabled: true });
                 self.refresh_results();
             }
             Err(err) => {
@@ -63,45 +146,123 @@ impl SilverDictApp {
     }
 
     fn refresh_results(&mut self) {
-        const MAX_RESULTS: usize = 300;
         self.results.clear();
-        let folded = folding::apply(&self.query, false);
+        let folded = silverdict_core::folding::apply(&self.query, false);
         if folded.is_empty() {
             self.selected = None;
+            self.article.clear();
             return;
         }
-        for (dict_idx, dict) in self.dictionaries.iter().enumerate() {
-            if self.results.len() >= MAX_RESULTS {
-                break;
+        for (dict_idx, loaded) in self.dictionaries.iter().enumerate() {
+            if !loaded.enabled || self.results.len() >= self.config.max_results {
+                continue;
             }
-            for headword in dict.search_prefix(&folded, MAX_RESULTS - self.results.len()) {
+            for headword in loaded.dict.search_prefix(&folded, self.config.max_results - self.results.len()) {
                 self.results.push((dict_idx, headword));
             }
         }
     }
 
-    fn show_article(&mut self, result_index: usize) {
-        self.selected = Some(result_index);
-        let Some(&(dict_idx, _)) = self.results.get(result_index) else {
+    fn lookup_and_show(&mut self, index: usize) {
+        self.selected = Some(index);
+        let Some(&(dict_idx, _)) = self.results.get(index) else {
             return;
         };
-        let query_headword = self.results[result_index].1.clone();
-        let Some(dict) = self.dictionaries.get(dict_idx) else {
+        let headword = self.results[index].1.clone();
+        let Some(loaded) = self.dictionaries.get(dict_idx) else {
             return;
         };
-        let indices = dict.lookup_exact(&query_headword);
-        let mut text = String::new();
-        for idx in indices {
-            let html = dict.article(idx);
-            text.push_str(&htmlescape::unescape(&html));
-            text.push_str("\n\n");
+        let mut html = String::new();
+        for idx in loaded.dict.lookup_exact(&headword) {
+            html.push_str(&loaded.dict.article(idx));
+            html.push_str("\n");
         }
-        self.article_text = text;
+        if html.trim().is_empty() {
+            html = "<div>(no article found)</div>".to_string();
+        }
+        self.article = parse_article(&html);
+        self.record_history(&headword);
+    }
+
+    fn lookup_word(&mut self, word: &str) {
+        self.query = word.to_string();
+        self.refresh_results();
+        if !self.results.is_empty() {
+            self.lookup_and_show(0);
+        }
+    }
+
+    fn render_article(&self, ui: &mut egui::Ui) -> Option<String> {
+        let mut open_link: Option<String> = None;
+        let mut line: Vec<Seg> = Vec::new();
+
+        let flush = |ui: &mut egui::Ui, line: &mut Vec<Seg>, font_size: f32, open: &mut Option<String>| {
+            if line.is_empty() {
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                for seg in line.drain(..) {
+                    let Seg::Text(text) = seg else { continue };
+                    let mut rich = egui::RichText::new(&text.text).size(font_size);
+                    if text.bold {
+                        rich = rich.strong();
+                    }
+                    if text.italic {
+                        rich = rich.italics();
+                    }
+                    if let Some(color) = text.color {
+                        rich = rich.color(color);
+                    } else if text.link.is_some() {
+                        rich = rich.color(ui.visuals().hyperlink_color);
+                    }
+                    if let Some(href) = &text.link {
+                        rich = rich.underline();
+                        let response = ui.add(egui::Label::new(rich).sense(egui::Sense::click()));
+                        if response.clicked() {
+                            *open = Some(href.clone());
+                        }
+                    } else {
+                        ui.label(rich);
+                    }
+                }
+            });
+        };
+
+        for seg in &self.article {
+            match seg {
+                Seg::Break => {
+                    flush(ui, &mut line, self.config.font_size, &mut open_link);
+                    ui.add_space(4.0);
+                }
+                Seg::Text(t) => {
+                    if t.text.contains('\n') {
+                        for part in t.text.split('\n') {
+                            if !part.is_empty() {
+                                let mut part_seg = t.clone();
+                                part_seg.text = part.to_string();
+                                line.push(Seg::Text(part_seg));
+                            }
+                            flush(ui, &mut line, self.config.font_size, &mut open_link);
+                        }
+                    } else {
+                        line.push(seg.clone());
+                    }
+                }
+            }
+        }
+        flush(ui, &mut line, self.config.font_size, &mut open_link);
+        open_link
     }
 }
 
 impl eframe::App for SilverDictApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Global shortcut: Ctrl+L focuses the search box
+        let ctrl_l = egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::L);
+        if ctx.input_mut(|i| i.consume_shortcut(&ctrl_l)) {
+            ctx.memory_mut(|m| m.request_focus(self.search_id));
+        }
+
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Add dictionary…").clicked() {
@@ -112,8 +273,16 @@ impl eframe::App for SilverDictApp {
                         self.add_dictionary(path);
                     }
                 }
+                if ui.button("⚙").on_hover_text("Settings").clicked() {
+                    self.show_settings = !self.show_settings;
+                }
                 ui.separator();
-                let response = ui.text_edit_singleline(&mut self.query);
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .id(self.search_id)
+                        .desired_width(420.0)
+                        .hint_text("Type to search… (Ctrl+L)"),
+                );
                 if response.changed() {
                     self.refresh_results();
                 }
@@ -121,7 +290,7 @@ impl eframe::App for SilverDictApp {
                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     && !self.results.is_empty()
                 {
-                    self.show_article(0);
+                    self.lookup_and_show(0);
                 }
             });
         });
@@ -130,13 +299,62 @@ impl eframe::App for SilverDictApp {
             ui.label(&self.status);
         });
 
-        egui::SidePanel::left("dicts_panel")
+        egui::SidePanel::left("left_panel")
             .resizable(true)
-            .default_width(180.0)
+            .default_width(260.0)
             .show(ctx, |ui| {
-                ui.heading("Dictionaries");
-                for dict in &self.dictionaries {
-                    ui.label(format!("{} ({})", dict.name(), dict.word_count()));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.left_tab, LeftTab::Dictionaries, "Dictionaries");
+                    ui.selectable_value(&mut self.left_tab, LeftTab::History, "History");
+                    ui.selectable_value(&mut self.left_tab, LeftTab::Favorites, "★");
+                });
+                ui.separator();
+                match self.left_tab {
+                    LeftTab::Dictionaries => {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            let mut toggle: Option<usize> = None;
+                            for (idx, loaded) in self.dictionaries.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut loaded.enabled, "").changed() {
+                                        toggle = Some(idx);
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.label(egui::RichText::new(loaded.dict.name()).strong());
+                                        ui.label(
+                                            egui::RichText::new(format!("{} headwords", loaded.dict.word_count()))
+                                                .small()
+                                                .weak(),
+                                        );
+                                    });
+                                });
+                            }
+                            if toggle.is_some() {
+                                self.refresh_results();
+                            }
+                        });
+                    }
+                    LeftTab::History => {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            let entries: Vec<String> = self.history.clone();
+                            for entry in entries {
+                                if ui.selectable_label(false, entry.as_str()).clicked() {
+                                    self.lookup_word(&entry);
+                                }
+                            }
+                        });
+                    }
+                    LeftTab::Favorites => {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            let entries: Vec<String> = self.favorites.iter().cloned().collect();
+                            let mut sorted = entries;
+                            sorted.sort();
+                            for entry in sorted {
+                                if ui.selectable_label(false, entry.as_str()).clicked() {
+                                    self.lookup_word(&entry);
+                                }
+                            }
+                        });
+                    }
                 }
             });
 
@@ -146,23 +364,82 @@ impl eframe::App for SilverDictApp {
                 egui::ScrollArea::vertical().show(&mut columns[0], |ui| {
                     for i in 0..self.results.len() {
                         let (dict_idx, headword) = self.results[i].clone();
-                        let label = format!("{}: {}", self.dictionaries[dict_idx].name(), headword);
+                        let label = format!("{}: {}", self.dictionaries[dict_idx].dict.name(), headword);
                         let selected = self.selected == Some(i);
                         if ui.selectable_label(selected, label).clicked() {
-                            self.show_article(i);
+                            self.lookup_and_show(i);
                         }
                     }
                 });
 
-                columns[1].heading("Article");
+                columns[1].horizontal(|ui| {
+                    ui.heading("Article");
+                    if let Some(&(_, ref headword)) = self.selected.and_then(|i| self.results.get(i)) {
+                        let is_fav = self.favorites.contains(headword);
+                        if ui.button(if is_fav { "★" } else { "☆" }).clicked() {
+                            let key = headword.clone();
+                            if is_fav {
+                                self.favorites.remove(&key);
+                            } else {
+                                self.favorites.insert(key);
+                            }
+                            self.persist();
+                        }
+                    }
+                });
                 egui::ScrollArea::vertical().show(&mut columns[1], |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.article_text.as_str())
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(30),
-                    );
+                    if let Some(link) = self.render_article(ui) {
+                        if let Some(word) = link.strip_prefix("gdlookup://localhost/") {
+                            let decoded = url_decode(word);
+                            self.lookup_word(&decoded);
+                        } else if link.starts_with("http://") || link.starts_with("https://") {
+                            let _ = webbrowser::open(&link);
+                        }
+                    }
                 });
             });
         });
+
+        if self.show_settings {
+            egui::Window::new("Settings")
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.add(egui::Slider::new(&mut self.config.font_size, 10.0..=32.0).text("Article font size"));
+                    ui.add(egui::Slider::new(&mut self.config.max_results, 20..=1000).text("Max results"));
+                    if ui.button("Reset to defaults").clicked() {
+                        self.config = Config::default();
+                    }
+                    if ui.button("Close").clicked() {
+                        self.show_settings = false;
+                    }
+                });
+            self.persist();
+        }
     }
+}
+
+/// Percent-decode a gdlookup link target (+ means space).
+fn url_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 3 <= bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(&input[i + 1..i + 3], 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
