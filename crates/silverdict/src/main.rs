@@ -476,7 +476,13 @@ impl eframe::App for SilverDictApp {
         });
 
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-            ui.label(&self.status);
+            let enabled = self.dictionaries.iter().filter(|d| d.enabled).count();
+            let total_words: usize = self.dictionaries.iter().map(|d| d.dict.word_count()).sum();
+            ui.horizontal(|ui| {
+                ui.label(&self.status);
+                ui.separator();
+                ui.label(format!("{}/{} dictionaries, {} headwords", enabled, self.dictionaries.len(), total_words));
+            });
         });
 
         egui::SidePanel::left("left_panel")
@@ -576,7 +582,8 @@ impl eframe::App for SilverDictApp {
                         }
                     }
                 });
-                egui::ScrollArea::vertical().show(&mut columns[1], |ui| {
+                let article_id = self.selected.map(|i| i.to_string()).unwrap_or_default();
+                egui::ScrollArea::vertical().id_salt(format!("article_{article_id}")).show(&mut columns[1], |ui| {
                     if let Some(link) = self.render_article(ui) {
                         if link.starts_with("gdau://") {
                             self.play_audio(&link["gdau://".len()..]);

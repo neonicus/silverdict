@@ -2,9 +2,32 @@
 
 <b>GoldenDict</b> is a feature-rich dictionary lookup program, supporting multiple dictionary formats (StarDict/Babylon/Lingvo/Dictd/AARD/MDict/SDict) and online dictionaries, featuring perfect article rendering with the complete markup, illustrations and other content retained, and allowing you to type in words without any accents or correct case.
 
+This repository is the <b>SilverDict</b> port: the same functionality reimplemented in Rust with an egui GUI. See the feature matrix below for current porting status.
+
 ## Requirements
 
 Rust (stable toolchain, 1.85+). The original C++/Qt sources are kept in `backup/` for reference while the port is in progress.
+
+## Feature matrix
+
+| Feature                        | C++/Qt (`backup/`) | Rust port |
+|--------------------------------|--------------------|-----------|
+| StarDict (.ifo/.idx/.syn/.dict; .dict.dz) | ✓ | ✓ (in-memory idx, full .dz decompress) |
+| Dictd (.index/.dict[.dz])      | ✓ | ✓ |
+| Aard2 (.aar)                   | ✓ | ✓ |
+| XDXF→HTML for StarDict 'x'     | ✓ | ✓ (partial: no Lingvo logical-def numbering) |
+| Images in articles (res.zip)   | ✓ | ✓ |
+| Audio in articles (gdau://)    | ✓ | ✓ (rodio) |
+| Babylon BGL/GLS                | ✓ | ✗ |
+| DSL (ABBYY Lingvo)             | ✓ | ✗ |
+| MDict (.mdx/.mdd)              | ✓ | ✗ |
+| Slob/Zim/Sdict                 | ✓ | ✗ |
+| Online dictionaries / Forvo    | ✓ | ✗ |
+| Full-text search               | ✓ | ✗ |
+| Scan popup / hotkeys           | ✓ | ✗ |
+| History / Favorites            | ✓ | ✓ |
+| Chinese/Japanese text          | ✓ | ✓ (Windows CJK font fallback) |
+| Print article                  | ✓ | ✗ |
 
 ## How to build
 
