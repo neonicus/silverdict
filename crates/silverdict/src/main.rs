@@ -587,9 +587,19 @@ impl eframe::App for SilverDictApp {
                     if let Some(link) = self.render_article(ui) {
                         if link.starts_with("gdau://") {
                             self.play_audio(&link["gdau://".len()..]);
-                        } else if let Some(word) = link.strip_prefix("gdlookup://localhost/") {
+                        } else if link.starts_with("bword:")
+                            || link.starts_with("gdlookup://localhost/")
+                        {
+                            // Internal word references; strip optional anchor/query
+                            let target = link
+                                .strip_prefix("bword:")
+                                .or_else(|| link.strip_prefix("gdlookup://localhost/"))
+                                .unwrap_or("");
+                            let word = target.split(['#', '?']).next().unwrap_or("");
                             let decoded = url_decode(word);
-                            self.lookup_word(&decoded);
+                            if !decoded.is_empty() {
+                                self.lookup_word(&decoded);
+                            }
                         } else if link.starts_with("http://") || link.starts_with("https://") {
                             let _ = webbrowser::open(&link);
                         }
