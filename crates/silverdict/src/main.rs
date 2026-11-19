@@ -134,6 +134,7 @@ struct SilverDictApp {
     config: Config,
     left_tab: LeftTab,
     show_settings: bool,
+    show_about: bool,
     show_find: bool,
     article_find: String,
     status: String,
@@ -157,6 +158,7 @@ impl SilverDictApp {
             config: persisted.config,
             left_tab: LeftTab::Dictionaries,
             show_settings: false,
+            show_about: false,
             show_find: false,
             article_find: String::new(),
             status: "Add a dictionary (.ifo, .index or .aar) to begin".to_string(),
@@ -428,6 +430,9 @@ impl eframe::App for SilverDictApp {
                 if ui.button("⚙").on_hover_text("Settings").clicked() {
                     self.show_settings = !self.show_settings;
                 }
+                if ui.button("?").on_hover_text("About SilverDict").clicked() {
+                    self.show_about = !self.show_about;
+                }
                 ui.separator();
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
@@ -584,6 +589,16 @@ impl eframe::App for SilverDictApp {
                 });
                 let article_id = self.selected.map(|i| i.to_string()).unwrap_or_default();
                 egui::ScrollArea::vertical().id_salt(format!("article_{article_id}")).show(&mut columns[1], |ui| {
+                    if self.article.is_empty() {
+                        ui.add_space(40.0);
+                        ui.vertical_centered(|ui| {
+                            ui.heading("SilverDict");
+                            ui.label("Add a StarDict (.ifo), Dictd (.index) or Aard2 (.aar) dictionary,");
+                            ui.label("then type in the search box.");
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new("Ctrl+L: search  ·  Ctrl+F: find in article").weak());
+                        });
+                    }
                     if let Some(link) = self.render_article(ui) {
                         if link.starts_with("gdau://") {
                             self.play_audio(&link["gdau://".len()..]);
@@ -607,6 +622,26 @@ impl eframe::App for SilverDictApp {
                 });
             });
         });
+
+        if self.show_about {
+            egui::Window::new("About SilverDict")
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .collapsible(false)
+                .resizable(false)
+                .fixed_size([360.0, 220.0])
+                .show(ctx, |ui| {
+                    ui.heading("SilverDict");
+                    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.label("A Rust reimplementation of GoldenDict.");
+                    ui.label("Licensed under GNU GPLv3 or later.");
+                    ui.separator();
+                    ui.label("Dictionary formats: StarDict, Dictd, Aard2");
+                    ui.label("Source: github.com/goldendict/goldendict");
+                    if ui.button("Close").clicked() {
+                        self.show_about = false;
+                    }
+                });
+        }
 
         if self.show_settings {
             egui::Window::new("Settings")
