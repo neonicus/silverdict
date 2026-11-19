@@ -8,6 +8,12 @@ This repository is the <b>SilverDict</b> port: the same functionality reimplemen
 
 Rust (stable toolchain, 1.85+). The original C++/Qt sources are kept in `backup/` for reference while the port is in progress.
 
+## Try it
+
+A small sample StarDict is included at `examples/mindict/`. After building, launch SilverDict, click
+**Add dictionary…** and pick `examples/mindict/mindict.ifo`. Type `he` to see it search; click a
+result to read the article (a star image and a beep-audio link are embedded).
+
 ## Feature matrix
 
 | Feature                        | C++/Qt (`backup/`) | Rust port |

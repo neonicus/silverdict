@@ -87,6 +87,25 @@ fn load_and_lookup() {
 }
 
 #[test]
+fn sample_dictionary_loads() {
+    // The demo StarDict in examples/mindict (skipped if not checked out)
+    let ifo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/mindict/mindict.ifo");
+    if !ifo.is_file() {
+        eprintln!("examples/mindict not present, skipping");
+        return;
+    }
+    let dict = StardictDictionary::load(&ifo).unwrap();
+    assert_eq!(dict.name(), "Mindict (SilverDict sample)");
+    assert!(dict.word_count() >= 10);
+    let hits = dict.lookup_exact("hello");
+    assert_eq!(hits.len(), 1);
+    let article = dict.article(hits[0]);
+    assert!(article.contains("interjection"), "article was: {article}");
+    assert!(dict.resource("star.png").is_some());
+}
+
+#[test]
 fn resource_zip_lookup() {
     use std::io::Write;
     let dir = unique_temp_dir("resource");
