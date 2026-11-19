@@ -14,8 +14,11 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
+    let icon = load_app_icon();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1200.0, 760.0])
+            .with_icon(icon),
         ..Default::default()
     };
     eframe::run_native(
@@ -26,6 +29,16 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(SilverDictApp::new(cc)))
         }),
     )
+}
+
+/// Decodes the embedded app icon for the window title bar and taskbar.
+fn load_app_icon() -> egui::IconData {
+    const PNG: &[u8] = include_bytes!("../../../icons/programicon.png");
+    let image = image::load_from_memory(PNG)
+        .expect("embedded icon must decode")
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    egui::IconData { rgba: image.into_raw(), width, height }
 }
 
 /// Installs a Windows CJK font as an egui fallback so Chinese/Japanese/
