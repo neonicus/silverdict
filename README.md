@@ -11,8 +11,11 @@ Rust (stable toolchain, 1.85+). The original C++/Qt sources are kept in `backup/
 ## Try it
 
 A small sample StarDict is included at `examples/mindict/`. After building, launch SilverDict, click
-**Add dictionary…** and pick `examples/mindict/mindict.ifo`. Type `he` to see it search; click a
-result to read the article (a star image and a beep-audio link are embedded).
+**Add folder…** and pick the `examples` folder. SilverDict scans it recursively, finds
+`mindict.ifo`, loads it and remembers the folder — on the next launch the dictionaries are
+loaded automatically without browsing again. Use the ✕ next to a remembered folder to unload it.
+Type `he` to see it search; click a result to read the article (a star image and a beep-audio
+link are embedded in the sample).
 
 ## Feature matrix
 
