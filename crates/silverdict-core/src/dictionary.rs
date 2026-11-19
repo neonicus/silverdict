@@ -1,6 +1,7 @@
 //! Common dictionary interface implemented by all format readers,
 //! plus a loader that dispatches on file extension.
 
+use crate::aard::{AardDictionary, AardError};
 use crate::dictd::{DictdDictionary, DictdError};
 use crate::stardict::{StardictDictionary, StardictError};
 use std::fmt;
@@ -22,6 +23,27 @@ pub trait Dictionary: std::fmt::Debug {
 
     /// Reads an embedded resource (image/audio) by filename.
     fn resource(&self, name: &str) -> Option<Vec<u8>>;
+}
+
+impl Dictionary for AardDictionary {
+    fn name(&self) -> &str {
+        AardDictionary::name(self)
+    }
+    fn word_count(&self) -> usize {
+        AardDictionary::word_count(self)
+    }
+    fn search_prefix(&self, prefix_folded: &str, max: usize) -> Vec<String> {
+        AardDictionary::search_prefix(self, prefix_folded, max)
+    }
+    fn lookup_exact(&self, query: &str) -> Vec<usize> {
+        AardDictionary::lookup_exact(self, query)
+    }
+    fn article(&self, index: usize) -> String {
+        AardDictionary::article(self, index)
+    }
+    fn resource(&self, _name: &str) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 impl Dictionary for StardictDictionary {
@@ -71,6 +93,7 @@ pub enum LoadError {
     UnsupportedFormat(std::path::PathBuf),
     Stardict(StardictError),
     Dictd(DictdError),
+    Aard(AardError),
 }
 
 impl fmt::Display for LoadError {
@@ -81,6 +104,7 @@ impl fmt::Display for LoadError {
             }
             LoadError::Stardict(e) => write!(f, "{e}"),
             LoadError::Dictd(e) => write!(f, "{e}"),
+            LoadError::Aard(e) => write!(f, "{e}"),
         }
     }
 }
@@ -94,13 +118,15 @@ pub fn load_dictionary(path: &Path) -> Result<Box<dyn Dictionary>, LoadError> {
     match ext.as_str() {
         "ifo" => Ok(Box::new(StardictDictionary::load(path).map_err(LoadError::Stardict)?)),
         "index" => Ok(Box::new(DictdDictionary::load(path).map_err(LoadError::Dictd)?)),
+        "aar" => Ok(Box::new(AardDictionary::load(path).map_err(LoadError::Aard)?)),
         _ => Err(LoadError::UnsupportedFormat(path.to_path_buf())),
     }
 }
 
 /// File dialog filters for all supported dictionary descriptor files.
 pub const DICTIONARY_FILTERS: &[(&str, &[&str])] = &[
-    ("Dictionaries (*.ifo, *.index)", &["ifo", "index"]),
+    ("Dictionaries (*.ifo, *.index, *.aar)", &["ifo", "index", "aar"]),
     ("StarDict (*.ifo)", &["ifo"]),
     ("Dictd (*.index)", &["index"]),
+    ("Aard2 (*.aar)", &["aar"]),
 ];

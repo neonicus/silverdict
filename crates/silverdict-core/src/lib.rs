@@ -10,6 +10,7 @@ pub mod htmlescape;
 pub mod wildcard;
 pub mod stardict;
 pub mod dictd;
+pub mod aard;
 pub mod xdxf2html;
 pub mod resource;
 mod dictionary;

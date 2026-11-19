@@ -110,7 +110,7 @@ impl SilverDictApp {
             config: persisted.config,
             left_tab: LeftTab::Dictionaries,
             show_settings: false,
-            status: "Add a dictionary (.ifo or .index) to begin".to_string(),
+            status: "Add a dictionary (.ifo, .index or .aar) to begin".to_string(),
             search_id: egui::Id::new("query"),
         }
     }
