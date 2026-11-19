@@ -42,6 +42,7 @@ struct Persisted {
     config: Config,
     history: Vec<String>,
     favorites: Vec<String>,
+    disabled_dicts: Vec<String>,
 }
 
 fn persist_path() -> Option<PathBuf> {
@@ -117,6 +118,10 @@ impl SilverDictApp {
             config: self.config.clone(),
             history: self.history.clone(),
             favorites: self.favorites.iter().cloned().collect(),
+            disabled_dicts: self.dictionaries.iter()
+                .filter(|d| !d.enabled)
+                .map(|d| d.dict.name().to_string())
+                .collect(),
         });
     }
 
@@ -136,7 +141,13 @@ impl SilverDictApp {
         match load_dictionary(&path) {
             Ok(dict) => {
                 self.status = format!("Loaded '{}' ({} headwords)", dict.name(), dict.word_count());
-                self.dictionaries.push(LoadedDict { dict, enabled: true });
+                let disabled: HashSet<String> = persist_path()
+                    .and_then(|path| std::fs::read_to_string(path).ok())
+                    .and_then(|text| serde_json::from_str::<Persisted>(&text).ok())
+                    .map(|p| p.disabled_dicts.into_iter().collect())
+                    .unwrap_or_default();
+                let enabled = !disabled.contains(&dict.name().to_string());
+                self.dictionaries.push(LoadedDict { dict, enabled });
                 self.refresh_results();
             }
             Err(err) => {
@@ -313,6 +324,7 @@ impl eframe::App for SilverDictApp {
                     LeftTab::Dictionaries => {
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             let mut toggle: Option<usize> = None;
+                            let mut remove: Option<usize> = None;
                             for (idx, loaded) in self.dictionaries.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
                                     if ui.checkbox(&mut loaded.enabled, "").changed() {
@@ -326,9 +338,17 @@ impl eframe::App for SilverDictApp {
                                                 .weak(),
                                         );
                                     });
+                                    if ui.button("✕").clicked() {
+                                        remove = Some(idx);
+                                    }
                                 });
                             }
                             if toggle.is_some() {
+                                self.refresh_results();
+                                self.persist();
+                            }
+                            if let Some(idx) = remove {
+                                self.dictionaries.remove(idx);
                                 self.refresh_results();
                             }
                         });
