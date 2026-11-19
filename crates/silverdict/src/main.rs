@@ -6,7 +6,7 @@
 use eframe::egui;
 use silverdict_core::folding;
 use silverdict_core::htmlescape;
-use silverdict_core::stardict::StardictDictionary;
+use silverdict_core::{load_dictionary, Dictionary, DICTIONARY_FILTERS};
 use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
@@ -22,7 +22,7 @@ fn main() -> eframe::Result<()> {
 }
 
 struct SilverDictApp {
-    dictionaries: Vec<StardictDictionary>,
+    dictionaries: Vec<Box<dyn Dictionary>>,
     query: String,
     /// (dictionary index, headword)
     results: Vec<(usize, String)>,
@@ -46,7 +46,7 @@ impl Default for SilverDictApp {
 
 impl SilverDictApp {
     fn add_dictionary(&mut self, path: PathBuf) {
-        match StardictDictionary::load(&path) {
+        match load_dictionary(&path) {
             Ok(dict) => {
                 self.status = format!(
                     "Loaded '{}' ({} headwords)",
@@ -106,7 +106,7 @@ impl eframe::App for SilverDictApp {
             ui.horizontal(|ui| {
                 if ui.button("Add dictionary…").clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("StarDict", &["ifo"])
+                        .add_filter(DICTIONARY_FILTERS[0].0, DICTIONARY_FILTERS[0].1)
                         .pick_file()
                     {
                         self.add_dictionary(path);

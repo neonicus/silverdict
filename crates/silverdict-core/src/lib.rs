@@ -9,5 +9,8 @@ mod folding_tables;
 pub mod htmlescape;
 pub mod wildcard;
 pub mod stardict;
+pub mod dictd;
+mod dictionary;
 
+pub use dictionary::{load_dictionary, Dictionary, LoadError, DICTIONARY_FILTERS};
 pub use stardict::{StardictDictionary, StardictError};
