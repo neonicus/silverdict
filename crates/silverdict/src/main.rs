@@ -4,12 +4,14 @@
 //! GoldenDict-compatible Unicode folding, read articles with basic
 //! markup (bold/italic/color/links).
 
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 mod html;
 
 use eframe::egui;
 use html::{parse_article, Seg};
 use serde::{Deserialize, Serialize};
-use silverdict_core::{load_dictionary, Dictionary, DICTIONARY_FILTERS};
+use silverdict_core::{load_dictionary, Dictionary};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -25,7 +27,7 @@ fn main() -> eframe::Result<()> {
         "SilverDict",
         options,
         Box::new(|cc| {
-            install_cjk_font(&cc.egui_ctx);
+            install_fallback_fonts(&cc.egui_ctx);
             Ok(Box::new(SilverDictApp::new(cc)))
         }),
     )
@@ -41,36 +43,58 @@ fn load_app_icon() -> egui::IconData {
     egui::IconData { rgba: image.into_raw(), width, height }
 }
 
-/// Installs a Windows CJK font as an egui fallback so Chinese/Japanese/
-/// Korean text renders. Silently keeps egui defaults if none is found.
-fn install_cjk_font(ctx: &egui::Context) {
-    const CANDIDATES: &[&str] = &[
+/// Installs Windows CJK and Thai fonts as egui fallbacks so
+/// Chinese/Japanese/Korean and Thai text renders. Silently keeps
+/// egui defaults if none is found.
+fn install_fallback_fonts(ctx: &egui::Context) {
+    const CJK: &[&str] = &[
         "msyh.ttc", "msyhbd.ttc", "simsun.ttc", "mingliub.ttc", "msgothic.ttc",
         "meiryo.ttc", "simhei.ttf", "malgun.ttf",
     ];
-    for candidate in CANDIDATES {
-        let path = std::path::Path::new(r"C:\Windows\Fonts").join(candidate);
-        let Ok(bytes) = std::fs::read(&path) else { continue };
-        let mut fonts = egui::FontDefinitions::default();
-        fonts
-            .font_data
-            .insert("cjk_fallback".to_string(), egui::FontData::from_owned(bytes).into());
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+    const THAI: &[&str] = &[
+        "leelaui.ttf", "leelauib.ttf", "leelawi.ttf", "leelawad.ttf", "leelawadb.ttf",
+        "tahoma.ttf", "cordia.ttc", "cordia.ttf", "browia.ttf", "browiah.ttf",
+    ];
+    let mut fonts = egui::FontDefinitions::default();
+    let mut installed = false;
+    for (key, candidates) in [("cjk_fallback", CJK), ("thai_fallback", THAI)] {
+        for candidate in candidates {
+            let path = std::path::Path::new(r"C:\Windows\Fonts").join(candidate);
+            let Ok(bytes) = std::fs::read(&path) else { continue };
             fonts
-                .families
-                .get_mut(&family)
-                .unwrap()
-                .push("cjk_fallback".to_string());
+                .font_data
+                .insert(key.to_string(), egui::FontData::from_owned(bytes).into());
+            installed = true;
+            break;
+        }
+    }
+    if installed {
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let families = fonts.families.get_mut(&family).unwrap();
+            if fonts.font_data.contains_key("cjk_fallback") {
+                families.push("cjk_fallback".to_string());
+            }
+            if fonts.font_data.contains_key("thai_fallback") {
+                families.push("thai_fallback".to_string());
+            }
         }
         ctx.set_fonts(fonts);
-        return;
     }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Config {
+    #[serde(default = "default_font_size")]
     font_size: f32,
+    #[serde(default = "default_max_results")]
     max_results: usize,
+}
+
+fn default_font_size() -> f32 {
+    17.0
+}
+fn default_max_results() -> usize {
+    150
 }
 
 impl Default for Config {
@@ -81,10 +105,16 @@ impl Default for Config {
 
 #[derive(Serialize, Deserialize, Default)]
 struct Persisted {
+    #[serde(default)]
     config: Config,
+    #[serde(default)]
     history: Vec<String>,
+    #[serde(default)]
     favorites: Vec<String>,
+    #[serde(default)]
     disabled_dicts: Vec<String>,
+    #[serde(default)]
+    dict_folders: Vec<String>,
 }
 
 fn persist_path() -> Option<PathBuf> {
@@ -112,6 +142,7 @@ fn save_persisted(state: &Persisted) {
 struct LoadedDict {
     dict: Box<dyn Dictionary>,
     enabled: bool,
+    source: PathBuf,
 }
 
 #[derive(PartialEq)]
@@ -140,12 +171,13 @@ struct SilverDictApp {
     status: String,
     search_id: egui::Id,
     find_id: egui::Id,
+    dict_folders: Vec<PathBuf>,
 }
 
 impl SilverDictApp {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let persisted = load_persisted();
-        Self {
+        let mut app = Self {
             dictionaries: Vec::new(),
             query: String::new(),
             results: Vec::new(),
@@ -161,10 +193,31 @@ impl SilverDictApp {
             show_about: false,
             show_find: false,
             article_find: String::new(),
-            status: "Add a dictionary (.ifo, .index or .aar) to begin".to_string(),
+            status: "Add a folder with StarDict (.ifo) dictionaries to begin".to_string(),
             search_id: egui::Id::new("query"),
             find_id: egui::Id::new("article_find"),
+            dict_folders: persisted.dict_folders.iter().map(PathBuf::from).collect(),
+        };
+        // Re-scan persisted folders and load all .ifo files found
+        let folders = app.dict_folders.clone();
+        let mut total = 0usize;
+        for folder in &folders {
+            for ifo in scan_ifos(folder) {
+                if app.add_dictionary_from_path(&ifo) {
+                    total += 1;
+                }
+            }
         }
+        app.status = if total == 0 {
+            if app.dict_folders.is_empty() {
+                "Add a folder with StarDict (.ifo) dictionaries to begin".to_string()
+            } else {
+                "No dictionaries found in the remembered folders".to_string()
+            }
+        } else {
+            format!("Restored {total} dictionaries from folders")
+        };
+        app
     }
 
     fn persist(&self) {
@@ -176,6 +229,7 @@ impl SilverDictApp {
                 .filter(|d| !d.enabled)
                 .map(|d| d.dict.name().to_string())
                 .collect(),
+            dict_folders: self.dict_folders.iter().map(|f| f.to_string_lossy().into_owned()).collect(),
         });
     }
 
@@ -191,23 +245,55 @@ impl SilverDictApp {
         self.persist();
     }
 
-    fn add_dictionary(&mut self, path: PathBuf) {
-        match load_dictionary(&path) {
+    fn add_dictionary_from_path(&mut self, path: &std::path::Path) -> bool {
+        match load_dictionary(path) {
             Ok(dict) => {
-                self.status = format!("Loaded '{}' ({} headwords)", dict.name(), dict.word_count());
+                let name = dict.name().to_string();
+                let count = dict.word_count();
                 let disabled: HashSet<String> = persist_path()
-                    .and_then(|path| std::fs::read_to_string(path).ok())
+                    .and_then(|p| std::fs::read_to_string(p).ok())
                     .and_then(|text| serde_json::from_str::<Persisted>(&text).ok())
                     .map(|p| p.disabled_dicts.into_iter().collect())
                     .unwrap_or_default();
-                let enabled = !disabled.contains(&dict.name().to_string());
-                self.dictionaries.push(LoadedDict { dict, enabled });
+                let enabled = !disabled.contains(&name);
+                self.status = format!("Loaded '{name}' ({count} headwords)");
+                self.dictionaries.push(LoadedDict { dict, enabled, source: path.to_path_buf() });
                 self.refresh_results();
+                true
             }
             Err(err) => {
                 self.status = format!("Failed to load {}: {err}", path.display());
+                false
             }
         }
+    }
+
+    fn add_folder(&mut self, folder: PathBuf) {
+        if self.dict_folders.iter().any(|f| f == &folder) {
+            self.status = format!("Folder already remembered: {}", folder.display());
+            return;
+        }
+        self.dict_folders.push(folder.clone());
+        let found = scan_ifos(&folder);
+        let mut loaded = 0usize;
+        for ifo in found {
+            if self.add_dictionary_from_path(&ifo) {
+                loaded += 1;
+            }
+        }
+        self.status = format!("Loaded {loaded} .ifo files from {}", folder.display());
+        self.persist();
+    }
+
+    fn unload_folder(&mut self, index: usize) {
+        if index >= self.dict_folders.len() {
+            return;
+        }
+        let folder = self.dict_folders.remove(index);
+        self.dictionaries.retain(|loaded| !loaded.source.starts_with(&folder));
+        self.refresh_results();
+        self.persist();
+        self.status = format!("Unloaded folder: {}", folder.display());
     }
 
     fn refresh_results(&mut self) {
@@ -364,7 +450,52 @@ impl SilverDictApp {
         }
     }
 
+    fn render_data_image(&mut self, ui: &mut egui::Ui, _src: &str, rest: &str) {
+        let Some((meta, payload)) = rest.split_once(',') else {
+            ui.label(egui::RichText::new("[malformed data: URI]").weak());
+            return;
+        };
+        if !meta.contains(";base64") {
+            ui.label(egui::RichText::new("[unsupported non-base64 data: URI]").weak());
+            return;
+        }
+        use base64::Engine;
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(payload) else {
+            ui.label(egui::RichText::new("[invalid base64 image]").weak());
+            return;
+        };
+        // Cache key: hash of the URI (data URIs can be large)
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for byte in bytes.iter().step_by(97).chain(bytes.iter().rev().step_by(211)) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        let key = format!("data:{hash:016x}:{}", bytes.len());
+        let texture = match self.textures.get(&key) {
+            Some(texture) => texture.clone(),
+            None => match decode_image(&bytes)
+                .map(|image| ui.ctx().load_texture(&key, image, egui::TextureOptions::LINEAR))
+            {
+                Some(texture) => {
+                    self.textures.insert(key, texture.clone());
+                    texture
+                }
+                None => {
+                    ui.label(egui::RichText::new("[undecodable image]").weak());
+                    return;
+                }
+            },
+        };
+        let size = texture.size_vec2();
+        let scale = (420.0 / size.x).min(300.0 / size.y).min(1.0);
+        ui.image((texture.id(), size * scale));
+    }
+
     fn render_image(&mut self, ui: &mut egui::Ui, src: &str) {
+        if let Some(rest) = src.strip_prefix("data:") {
+            self.render_data_image(ui, src, rest);
+            return;
+        }
         let name = src.strip_prefix("bres://").unwrap_or(src).to_string();
         let key = name.to_ascii_lowercase();
         let texture = match self.textures.get(&key) {
@@ -419,12 +550,9 @@ impl eframe::App for SilverDictApp {
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("Add dictionary…").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter(DICTIONARY_FILTERS[0].0, DICTIONARY_FILTERS[0].1)
-                        .pick_file()
-                    {
-                        self.add_dictionary(path);
+                if ui.button("Add folder…").clicked() {
+                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                        self.add_folder(folder);
                     }
                 }
                 if ui.button("⚙").on_hover_text("Settings").clicked() {
@@ -505,6 +633,23 @@ impl eframe::App for SilverDictApp {
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             let mut toggle: Option<usize> = None;
                             let mut remove: Option<usize> = None;
+                            let mut remove_folder: Option<usize> = None;
+                            if !self.dict_folders.is_empty() {
+                                ui.label(egui::RichText::new("Remembered folders").small().weak());
+                                for (idx, folder) in self.dict_folders.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        let label = folder
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| folder.display().to_string());
+                                        ui.label(label).on_hover_text(folder.display().to_string());
+                                        if ui.button("✕").on_hover_text("Unload this folder").clicked() {
+                                            remove_folder = Some(idx);
+                                        }
+                                    });
+                                }
+                                ui.separator();
+                            }
                             for (idx, loaded) in self.dictionaries.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
                                     if ui.checkbox(&mut loaded.enabled, "").changed() {
@@ -530,6 +675,9 @@ impl eframe::App for SilverDictApp {
                             if let Some(idx) = remove {
                                 self.dictionaries.remove(idx);
                                 self.refresh_results();
+                            }
+                            if let Some(idx) = remove_folder {
+                                self.unload_folder(idx);
                             }
                         });
                     }
@@ -559,36 +707,46 @@ impl eframe::App for SilverDictApp {
             });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.columns(2, |columns| {
-                columns[0].heading("Results");
-                egui::ScrollArea::vertical().show(&mut columns[0], |ui| {
-                    for i in 0..self.results.len() {
-                        let (dict_idx, headword) = self.results[i].clone();
-                        let label = format!("{}: {}", self.dictionaries[dict_idx].dict.name(), headword);
-                        let selected = self.selected == Some(i);
-                        if ui.selectable_label(selected, label).clicked() {
-                            self.lookup_and_show(i);
+            egui::SidePanel::left("results_column")
+                .resizable(true)
+                .default_width(280.0)
+                .min_width(200.0)
+                .max_width(480.0)
+                .show_inside(ui, |ui| {
+                    ui.heading("Results");
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for i in 0..self.results.len() {
+                            let (dict_idx, headword) = self.results[i].clone();
+                            let label = format!(
+                                "{}: {}",
+                                self.dictionaries[dict_idx].dict.name(),
+                                headword
+                            );
+                            let selected = self.selected == Some(i);
+                            if ui.selectable_label(selected, label).clicked() {
+                                self.lookup_and_show(i);
+                            }
                         }
-                    }
+                    });
                 });
 
-                columns[1].horizontal(|ui| {
-                    ui.heading("Article");
-                    if let Some(&(_, ref headword)) = self.selected.and_then(|i| self.results.get(i)) {
-                        let is_fav = self.favorites.contains(headword);
-                        if ui.button(if is_fav { "★" } else { "☆" }).clicked() {
-                            let key = headword.clone();
-                            if is_fav {
-                                self.favorites.remove(&key);
-                            } else {
-                                self.favorites.insert(key);
-                            }
-                            self.persist();
+            ui.horizontal(|ui| {
+                ui.heading("Article");
+                if let Some(&(_, ref headword)) = self.selected.and_then(|i| self.results.get(i)) {
+                    let is_fav = self.favorites.contains(headword);
+                    if ui.button(if is_fav { "★" } else { "☆" }).clicked() {
+                        let key = headword.clone();
+                        if is_fav {
+                            self.favorites.remove(&key);
+                        } else {
+                            self.favorites.insert(key);
                         }
+                        self.persist();
                     }
-                });
-                let article_id = self.selected.map(|i| i.to_string()).unwrap_or_default();
-                egui::ScrollArea::vertical().id_salt(format!("article_{article_id}")).show(&mut columns[1], |ui| {
+                }
+            });
+            let article_id = self.selected.map(|i| i.to_string()).unwrap_or_default();
+            egui::ScrollArea::vertical().id_salt(format!("article_{article_id}")).show(ui, |ui| {
                     if self.article.is_empty() {
                         ui.add_space(40.0);
                         ui.vertical_centered(|ui| {
@@ -619,7 +777,6 @@ impl eframe::App for SilverDictApp {
                             let _ = webbrowser::open(&link);
                         }
                     }
-                });
             });
         });
 
@@ -766,6 +923,38 @@ fn count_article_matches(article: &[Seg], query: &str) -> usize {
             count
         })
         .sum()
+}
+
+/// Recursively finds all *.ifo files under `dir`. Unreadable directories
+/// and non-dictionary files are silently skipped.
+fn scan_ifos(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    scan_ifos_inner(dir, &mut out);
+    out
+}
+
+fn scan_ifos_inner(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return, // permission denied etc.: silently skip
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(file_type) if file_type.is_dir() => scan_ifos_inner(&path, out),
+            Ok(file_type) if file_type.is_file() => {
+                let is_ifo = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("ifo"))
+                    .unwrap_or(false);
+                if is_ifo {
+                    out.push(path);
+                }
+            }
+            _ => {} // symlinks, fifos, unreadable entries: skip
+        }
+    }
 }
 
 /// Percent-decode a gdlookup link target (+ means space).

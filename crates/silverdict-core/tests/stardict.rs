@@ -106,6 +106,38 @@ fn sample_dictionary_loads() {
 }
 
 #[test]
+fn embedded_picture_becomes_data_uri() {
+    let dir = unique_temp_dir("pictype");
+    // sametypesequence="P": single uppercase (binary) entry; whole article = image bytes
+    let png: &[u8] = b"\x89PNG\r\n\x1a\nfake-png-bytes-for-test";
+    let mut idx_data = Vec::new();
+    idx_data.extend_from_slice(b"picword\x00");
+    idx_data.extend_from_slice(&0u32.to_be_bytes());
+    idx_data.extend_from_slice(&(png.len() as u32).to_be_bytes());
+
+    let ifo = format!(
+        "StarDict's dict ifo file\nversion=2.4.2\nwordcount=1\nsynwordcount=0\nidxfilesize={}\nsametypesequence=P\nbookname=PicDict\n",
+        idx_data.len()
+    );
+    fs::write(dir.join("pic.ifo"), ifo).unwrap();
+    fs::write(dir.join("pic.idx"), &idx_data).unwrap();
+    fs::write(dir.join("pic.dict"), png).unwrap();
+
+    let dict = StardictDictionary::load(&dir.join("pic.ifo")).unwrap();
+    let hits = dict.lookup_exact("picword");
+    assert_eq!(hits.len(), 1);
+    let article = dict.article(hits[0]);
+    use base64::Engine;
+    let expected = base64::engine::general_purpose::STANDARD.encode(png);
+    assert!(
+        article.contains(&format!("data:image/png;base64,{expected}")),
+        "article was: {article}"
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn resource_zip_lookup() {
     use std::io::Write;
     let dir = unique_temp_dir("resource");

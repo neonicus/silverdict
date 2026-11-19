@@ -21,6 +21,7 @@ dirs = "6"
 webbrowser = "1"
 regex = "1"
 rodio = "0.21"
+base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
 
 [target.'cfg(windows)'.build-dependencies]

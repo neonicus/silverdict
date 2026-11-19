@@ -455,6 +455,18 @@ impl StardictDictionary {
     }
 }
 
+/// Sniffs common image mime types from magic bytes.
+fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        b"GIF8" => Some("image/gif"),
+        [b'B', b'M', ..] => Some("image/bmp"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
 fn handle_resource(type_byte: u8, resource: &[u8]) -> String {
     let text = String::from_utf8_lossy(resource);
     match type_byte {
@@ -477,7 +489,17 @@ fn handle_resource(type_byte: u8, resource: &[u8]) -> String {
             format!("<div class=\"sdct_{}\">{}</div>", type_byte as char, htmlescape::escape(&text))
         }
         b'W' => "<div class=\"sdct_W\">(an embedded .wav file)</div>".to_string(),
-        b'P' => "<div class=\"sdct_P\">(an embedded picture file)</div>".to_string(),
+        b'P' => {
+            // Embedded picture: sniff mime from magic bytes, emit data: URI
+            match image_mime(resource) {
+                Some(mime) => {
+                    use base64::Engine;
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(resource);
+                    format!("<img src=\"data:{mime};base64,{encoded}\">")
+                }
+                None => "<div class=\"sdct_P\">(an embedded picture file)</div>".to_string(),
+            }
+        }
         _ => {
             if type_byte.is_ascii_lowercase() {
                 format!(
