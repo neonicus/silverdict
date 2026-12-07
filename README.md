@@ -19,44 +19,45 @@ link are embedded in the sample).
 
 ## Feature matrix
 
-| Feature                        | C++/Qt (`backup/`) | Rust port |
-|--------------------------------|--------------------|-----------|
+| Feature | C++/Qt (`backup/`) | Rust port |
+| --- | --- | --- |
 | StarDict (.ifo/.idx/.syn/.dict; .dict.dz) | ✓ | ✓ (in-memory idx, full .dz decompress) |
-| Dictd (.index/.dict[.dz])      | ✓ | ✓ |
-| Aard2 (.aar)                   | ✓ | ✓ |
-| XDXF→HTML for StarDict 'x'     | ✓ | ✓ (partial: no Lingvo logical-def numbering) |
-| Images in articles (res.zip)   | ✓ | ✓ |
-| Audio in articles (gdau://)    | ✓ | ✓ (rodio) |
-| Babylon BGL/GLS                | ✓ | ✗ |
-| DSL (ABBYY Lingvo)             | ✓ | ✗ |
-| MDict (.mdx/.mdd)              | ✓ | ✗ |
-| Slob/Zim/Sdict                 | ✓ | ✗ |
-| Online dictionaries / Forvo    | ✓ | ✗ |
-| Full-text search               | ✓ | ✗ |
-| Scan popup / hotkeys           | ✓ | ✗ |
-| History / Favorites            | ✓ | ✓ |
-| Chinese/Japanese text          | ✓ | ✓ (Windows CJK font fallback) |
-| Print article                  | ✓ | ✗ |
+| Dictd (.index/.dict[.dz]) | ✓ | ✓ |
+| Aard2 (.aar) | ✓ | ✓ |
+| XDXF→HTML for StarDict 'x' | ✓ | ✓ (partial: no Lingvo logical-def numbering) |
+| Images in articles (res.zip) | ✓ | ✓ |
+| Audio in articles (gdau://) | ✓ | ✓ (rodio) |
+| Babylon BGL | ✓ | ✓ (BGL; GLS not ported) |
+| Babylon GLS | ✓ | ✗ |
+| DSL (ABBYY Lingvo) | ✓ | ✗ |
+| MDict (.mdx/.mdd) | ✓ | ✗ |
+| Slob/Zim/Sdict | ✓ | ✗ |
+| Online dictionaries / Forvo | ✓ | ✗ |
+| Full-text search | ✓ | ✗ |
+| Scan popup / hotkeys | ✓ | ✗ |
+| History / Favorites | ✓ | ✓ |
+| Chinese/Japanese text | ✓ | ✓ (Windows CJK font fallback) |
+| Print article | ✓ | ✗ |
 
 ## How to build
 
 First, clone this repository, e.g.:
 
-    git clone https://github.com/goldendict/goldendict.git
+git clone [](https://github.com/goldendict/goldendict.git)[](https://github.com/goldendict/goldendict.git)[https://github.com/goldendict/goldendict.git](https://github.com/goldendict/goldendict.git)
 
 And then:
 
-    cd silverdict && cargo build --release
+cd silverdict && cargo build --release
 
-The binary is produced as `target/release/goldendict`.
+The binary is produced as `target/release/SilverDict.exe`.
 
 ### Workspace layout
 
-* `crates/silverdict-core` — the dictionary engine as a library: Unicode folding,
+- `crates/silverdict-core` — the dictionary engine as a library: Unicode folding,
   HTML escaping, wildcard handling and the StarDict (.ifo/.idx/.syn/.dict) reader.
-* `crates/silverdict` — the egui/eframe desktop application (starter skeleton;
+- `crates/silverdict` — the egui/eframe desktop application (starter skeleton;
   only StarDict dictionaries and plain-text article display are implemented so far).
-* `tools/generate_folding_tables.py` — regenerates `folding_tables.rs` from the
+- `tools/generate_folding_tables.py` — regenerates `folding_tables.rs` from the
   original C++ Unicode tables kept in `backup/`.
 
 ### Progress vs. the original (C++) tree
@@ -70,7 +71,7 @@ incrementally, module by module. See git history for the original files.
 
 Installation is an optional step since the built binary can be used as-is without installation. You can install via:
 
-    cargo install --path crates/silverdict
+cargo install --path crates/silverdict
 
 ## License
 

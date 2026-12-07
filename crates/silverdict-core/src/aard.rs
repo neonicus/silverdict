@@ -13,6 +13,8 @@
 
 use crate::folding;
 use crate::htmlescape;
+use crate::index_cache;
+use crate::{Article, ArticleKind, Bytes, Cancel, DictError, DictInfo, DictResult, Dictionary, EntryId, Hit, LookupMode, Query};
 use std::fmt;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -128,6 +130,7 @@ pub struct AardDictionary {
     /// Entries sorted by folded headword.
     entries: Vec<Entry>,
     lookup: Vec<(String, usize)>,
+    info: DictInfo,
 }
 
 impl AardDictionary {
@@ -204,11 +207,11 @@ impl AardDictionary {
         }
 
         entries.sort_by(|a, b| a.folded.cmp(&b.folded));
-        let lookup: Vec<(String, usize)> = entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.folded.clone(), i))
-            .collect();
+        let lookup: Vec<(String, usize)> = index_cache::load(aar_path).unwrap_or_else(|| {
+            let l: Vec<(String, usize)> = entries.iter().enumerate().map(|(i, e)| (e.folded.clone(), i)).collect();
+            index_cache::save(aar_path, &l);
+            l
+        });
 
         let stem = aar_path
             .file_stem()
@@ -235,6 +238,7 @@ impl AardDictionary {
             name.push_str(&format!(" ({volume}/{total_volumes})"));
         }
 
+        let info = DictInfo { id: name.clone(), name: name.clone(), description: metadata.description.clone(), word_count: entries.len(), ..Default::default() };
         Ok(Self {
             name,
             aar_path: aar_path.to_path_buf(),
@@ -243,6 +247,7 @@ impl AardDictionary {
             file: Mutex::new(file),
             entries,
             lookup,
+            info,
         })
     }
 
@@ -434,4 +439,38 @@ fn convert(input: &str) -> String {
     text = anchor_regex().replace_all(&text, r#"<a href="gdlookup://localhost/$1?gdanchor=$2""#).into_owned();
     text = self_closing_div_regex().replace_all(&text, "$1></div>").into_owned();
     text
+}
+
+impl Dictionary for AardDictionary {
+    fn info(&self) -> DictInfo {
+        self.info.clone()
+    }
+    fn lookup(&self, q: &Query, cancel: &dyn Cancel) -> DictResult<Vec<Hit>> {
+        if cancel.is_cancelled() {
+            return Err(DictError::Cancelled);
+        }
+        let hits = match q.mode {
+            LookupMode::Prefix => self
+                .search_prefix(&q.folded, q.max)
+                .into_iter()
+                .flat_map(|hw| {
+                    self.lookup_exact(&hw)
+                        .into_iter()
+                        .map(move |idx| Hit { headword: hw.clone(), entry: EntryId(idx as u64) })
+                })
+                .collect(),
+            LookupMode::Exact => self
+                .lookup_exact(&q.text)
+                .into_iter()
+                .map(|idx| Hit { headword: q.text.clone(), entry: EntryId(idx as u64) })
+                .collect(),
+        };
+        Ok(hits)
+    }
+    fn article(&self, id: EntryId) -> DictResult<Article> {
+        Ok(Article { html: AardDictionary::article(self, id.0 as usize), css: None, kind: ArticleKind::Html })
+    }
+    fn resource(&self, _name: &str) -> DictResult<Option<Bytes>> {
+        Ok(None)
+    }
 }

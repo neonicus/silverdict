@@ -13,3 +13,7 @@ repository = "https://github.com/goldendict/goldendict"
 
 [profile.release]
 lto = true
+opt-level = "s"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

@@ -102,7 +102,7 @@ fn sample_dictionary_loads() {
     assert_eq!(hits.len(), 1);
     let article = dict.article(hits[0]);
     assert!(article.contains("interjection"), "article was: {article}");
-    assert!(dict.resource("star.png").is_some());
+    assert!(dict.resource("star.png").unwrap().is_some());
 }
 
 #[test]
@@ -153,10 +153,10 @@ fn resource_zip_lookup() {
     zip_writer.finish().unwrap();
 
     let dict = StardictDictionary::load(&ifo_path).unwrap();
-    assert_eq!(dict.resource("pic.png").as_deref(), Some(pic_bytes));
+    assert_eq!(dict.resource("pic.png").unwrap().as_deref(), Some(&pic_bytes[..]));
     // Case-insensitive + basename fallback
-    assert_eq!(dict.resource("PIC.PNG").as_deref(), Some(pic_bytes));
-    assert!(dict.resource("missing.png").is_none());
+    assert_eq!(dict.resource("PIC.PNG").unwrap().as_deref(), Some(&pic_bytes[..]));
+    assert!(dict.resource("missing.png").unwrap().is_none());
 
     drop(dict);
     fs::remove_dir_all(&dir).ok();

@@ -8,12 +8,12 @@
 
 use crate::folding;
 use crate::htmlescape;
-use flate2::read::GzDecoder;
+use crate::index_cache;
+use crate::{Article, ArticleKind, Bytes, Cancel, DictError, DictInfo, DictResult, Dictionary, EntryId, Hit, LookupMode, Query};
 use std::fmt;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Debug)]
 pub enum DictdError {
@@ -64,30 +64,42 @@ fn decode_base64(input: &str) -> Result<u64, DictdError> {
 }
 
 fn read_dict_data(path: &Path) -> Result<Vec<u8>, DictdError> {
-    let raw = fs::read(path)?;
-    let is_compressed = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| {
-            let e = e.to_ascii_lowercase();
-            e == "dz" || e == "gz"
-        })
-        .unwrap_or(false);
-    if is_compressed {
-        let mut out = Vec::with_capacity(raw.len() * 4);
-        GzDecoder::new(&raw[..]).read_to_end(&mut out).map_err(|e| {
-            DictdError::Corrupt(format!("cannot decompress {}: {e}", path.display()))
-        })?;
-        Ok(out)
-    } else {
-        Ok(raw)
+    index_cache::read_maybe_compressed_cached(path).map_err(|e| {
+        DictdError::Corrupt(format!("cannot read {}: {e}", path.display()))
+    })
+}
+
+/// Backing store for the .dict body: mmap for plain files, Vec for `.dz`.
+#[derive(Debug)]
+enum DictBody {
+    Mapped(memmap2::Mmap),
+    Owned(Vec<u8>),
+}
+
+impl DictBody {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            DictBody::Mapped(m) => m,
+            DictBody::Owned(v) => v,
+        }
     }
+}
+
+fn load_dict_body(path: &Path) -> Result<DictBody, DictdError> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "dz" || ext == "gz" {
+        return Ok(DictBody::Owned(read_dict_data(path)?));
+    }
+    let file = fs::File::open(path)?;
+    // SAFETY: read-only mapping of immutable dictionary data.
+    let map = unsafe { memmap2::Mmap::map(&file) }
+        .map_err(|e| DictdError::Corrupt(format!("cannot map {}: {e}", path.display())))?;
+    Ok(DictBody::Mapped(map))
 }
 
 #[derive(Debug)]
 struct Entry {
     headword: String,
-    folded: String,
     offset: u32,
     size: u32,
 }
@@ -97,10 +109,11 @@ struct Entry {
 pub struct DictdDictionary {
     name: String,
     index_path: PathBuf,
-    dict_data: Vec<u8>,
+    dict_data: DictBody,
     entries: Vec<Entry>,
     /// (folded word, index into `entries`), sorted — includes 4th-column original-case keys.
     lookup: Vec<(String, usize)>,
+    info: DictInfo,
 }
 
 impl DictdDictionary {
@@ -172,36 +185,31 @@ impl DictdDictionary {
                 name_hint = body.as_deref().and_then(parse_name_from_body);
             }
 
-            entries.push(Entry {
-                headword: word.to_string(),
-                folded: folding::apply(word, false),
-                offset,
-                size,
-            });
+            entries.push(Entry { headword: word.to_string(), offset, size });
             if let Some(original) = original {
                 if original != word {
-                    entries.push(Entry {
-                        headword: original.clone(),
-                        folded: folding::apply(&original, false),
-                        offset,
-                        size,
-                    });
+                    entries.push(Entry { headword: original.clone(), offset, size });
                 }
             }
         }
 
-        entries.sort_by(|a, b| a.folded.cmp(&b.folded));
-        let lookup: Vec<(String, usize)> = entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.folded.clone(), i))
-            .collect();
+        entries.sort_by_cached_key(|e| folding::apply(&e.headword, false));
+        let lookup: Vec<(String, usize)> = index_cache::load(&index_path).unwrap_or_else(|| {
+            let l: Vec<(String, usize)> = entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (folding::apply(&e.headword, false), i))
+                .collect();
+            index_cache::save(&index_path, &l);
+            l
+        });
 
-        let dict_data = read_dict_data(&dict_path)?;
+        let dict_data = load_dict_body(&dict_path)?;
 
         let name = name_hint.unwrap_or_else(|| stem.to_string());
 
-        Ok(Self { name, index_path: index_path.to_path_buf(), dict_data, entries, lookup })
+        let info = DictInfo { id: name.clone(), name: name.clone(), word_count: entries.len(), ..Default::default() };
+        Ok(Self { name, index_path: index_path.to_path_buf(), dict_data, entries, lookup, info })
     }
 
     pub fn name(&self) -> &str {
@@ -255,7 +263,7 @@ impl DictdDictionary {
         };
         let start = entry.offset as usize;
         let end = start.saturating_add(entry.size as usize);
-        let Some(body) = self.dict_data.get(start..end) else {
+        let Some(body) = self.dict_data.as_slice().get(start..end) else {
             return format!(
                 "<div class=\"dictd_article\"><b>Incorrect offset in .dict (entry {})</b></div>",
                 htmlescape::escape(&entry.headword)
@@ -300,4 +308,38 @@ fn render_article(body: &[u8]) -> String {
         .replace_all(&with_phonetics, r#"<a href="gdlookup://localhost/$1">$1</a>"#)
         .into_owned();
     format!("<div class=\"dictd_article\">{with_links}</div>")
+}
+
+impl Dictionary for DictdDictionary {
+    fn info(&self) -> DictInfo {
+        self.info.clone()
+    }
+    fn lookup(&self, q: &Query, cancel: &dyn Cancel) -> DictResult<Vec<Hit>> {
+        if cancel.is_cancelled() {
+            return Err(DictError::Cancelled);
+        }
+        let hits = match q.mode {
+            LookupMode::Prefix => self
+                .search_prefix(&q.folded, q.max)
+                .into_iter()
+                .flat_map(|hw| {
+                    self.lookup_exact(&hw)
+                        .into_iter()
+                        .map(move |idx| Hit { headword: hw.clone(), entry: EntryId(idx as u64) })
+                })
+                .collect(),
+            LookupMode::Exact => self
+                .lookup_exact(&q.text)
+                .into_iter()
+                .map(|idx| Hit { headword: q.text.clone(), entry: EntryId(idx as u64) })
+                .collect(),
+        };
+        Ok(hits)
+    }
+    fn article(&self, id: EntryId) -> DictResult<Article> {
+        Ok(Article { html: DictdDictionary::article(self, id.0 as usize), css: None, kind: ArticleKind::Html })
+    }
+    fn resource(&self, name: &str) -> DictResult<Option<Bytes>> {
+        Ok(crate::resource::dictd_resource(self.index_path(), name).map(|v| Arc::<[u8]>::from(v)))
+    }
 }

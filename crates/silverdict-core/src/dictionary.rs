@@ -2,91 +2,142 @@
 //! plus a loader that dispatches on file extension.
 
 use crate::aard::{AardDictionary, AardError};
+use crate::bgl::{BglDictionary, BglError};
 use crate::dictd::{DictdDictionary, DictdError};
 use crate::stardict::{StardictDictionary, StardictError};
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Opaque article handle. Format modules may encode offset/block+offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EntryId(pub u64);
+
+/// Shared bytes for article/resource payloads.
+pub type Bytes = Arc<[u8]>;
+
+/// Cancellation token for long-running lookups.
+#[derive(Debug, Clone, Default)]
+pub struct CancelFlag(Arc<AtomicBool>);
+
+impl CancelFlag {
+    pub fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+pub trait Cancel: Send + Sync {
+    fn is_cancelled(&self) -> bool;
+}
+
+impl Cancel for CancelFlag {
+    fn is_cancelled(&self) -> bool {
+        CancelFlag::is_cancelled(self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LookupMode {
+    #[default]
+    Prefix,
+    Exact,
+}
+
+#[derive(Debug, Clone)]
+pub struct Query {
+    pub text: String,
+    pub folded: String,
+    pub mode: LookupMode,
+    pub max: usize,
+}
+
+impl Query {
+    pub fn prefix(text: impl Into<String>, max: usize) -> Self {
+        let text = text.into();
+        let folded = crate::folding::apply(&text, false);
+        Self { text, folded, mode: LookupMode::Prefix, max }
+    }
+    pub fn exact(text: impl Into<String>) -> Self {
+        let text = text.into();
+        let folded = crate::folding::apply(&text, false);
+        Self { text, folded, mode: LookupMode::Exact, max: usize::MAX }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Hit {
+    pub headword: String,
+    pub entry: EntryId,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DictInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub source_lang: String,
+    pub target_lang: String,
+    pub word_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct Article {
+    pub html: String,
+    pub css: Option<String>,
+    pub kind: ArticleKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArticleKind {
+    #[default]
+    Html,
+}
+
+#[derive(Debug)]
+pub enum DictError {
+    NotFound,
+    Io(std::io::Error),
+    Format(String),
+    Cancelled,
+}
+
+impl fmt::Display for DictError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DictError::NotFound => write!(f, "not found"),
+            DictError::Io(e) => write!(f, "{e}"),
+            DictError::Format(e) => write!(f, "{e}"),
+            DictError::Cancelled => write!(f, "cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for DictError {}
+
+impl From<std::io::Error> for DictError {
+    fn from(e: std::io::Error) -> Self {
+        DictError::Io(e)
+    }
+}
+
+pub type DictResult<T> = Result<T, DictError>;
 
 /// A dictionary instance able to look up folded headwords and render articles.
-pub trait Dictionary: std::fmt::Debug {
-    fn name(&self) -> &str;
-    fn word_count(&self) -> usize;
-
-    /// Headwords whose folded form starts with `prefix_folded` (pre-folded by caller).
-    fn search_prefix(&self, prefix_folded: &str, max: usize) -> Vec<String>;
-
-    /// Indices of articles matching `query` exactly (after folding).
-    fn lookup_exact(&self, query: &str) -> Vec<usize>;
-
-    /// Renders the article at `index` (as returned by `lookup_exact`) to HTML.
-    fn article(&self, index: usize) -> String;
-
-    /// Reads an embedded resource (image/audio) by filename.
-    fn resource(&self, name: &str) -> Option<Vec<u8>>;
+pub trait Dictionary: fmt::Debug + Send + Sync {
+    fn info(&self) -> DictInfo;
+    fn lookup(&self, q: &Query, cancel: &dyn Cancel) -> DictResult<Vec<Hit>>;
+    fn article(&self, id: EntryId) -> DictResult<Article>;
+    fn resource(&self, name: &str) -> DictResult<Option<Bytes>>;
 }
 
-impl Dictionary for AardDictionary {
-    fn name(&self) -> &str {
-        AardDictionary::name(self)
-    }
-    fn word_count(&self) -> usize {
-        AardDictionary::word_count(self)
-    }
-    fn search_prefix(&self, prefix_folded: &str, max: usize) -> Vec<String> {
-        AardDictionary::search_prefix(self, prefix_folded, max)
-    }
-    fn lookup_exact(&self, query: &str) -> Vec<usize> {
-        AardDictionary::lookup_exact(self, query)
-    }
-    fn article(&self, index: usize) -> String {
-        AardDictionary::article(self, index)
-    }
-    fn resource(&self, _name: &str) -> Option<Vec<u8>> {
-        None
-    }
-}
-
-impl Dictionary for StardictDictionary {
-    fn name(&self) -> &str {
-        StardictDictionary::name(self)
-    }
-    fn word_count(&self) -> usize {
-        StardictDictionary::word_count(self)
-    }
-    fn search_prefix(&self, prefix_folded: &str, max: usize) -> Vec<String> {
-        StardictDictionary::search_prefix(self, prefix_folded, max)
-    }
-    fn lookup_exact(&self, query: &str) -> Vec<usize> {
-        StardictDictionary::lookup_exact(self, query)
-    }
-    fn article(&self, index: usize) -> String {
-        StardictDictionary::article(self, index)
-    }
-    fn resource(&self, name: &str) -> Option<Vec<u8>> {
-        crate::resource::stardict_resource(self.ifo_path(), name)
-    }
-}
-
-impl Dictionary for DictdDictionary {
-    fn name(&self) -> &str {
-        DictdDictionary::name(self)
-    }
-    fn word_count(&self) -> usize {
-        DictdDictionary::word_count(self)
-    }
-    fn search_prefix(&self, prefix_folded: &str, max: usize) -> Vec<String> {
-        DictdDictionary::search_prefix(self, prefix_folded, max)
-    }
-    fn lookup_exact(&self, query: &str) -> Vec<usize> {
-        DictdDictionary::lookup_exact(self, query)
-    }
-    fn article(&self, index: usize) -> String {
-        DictdDictionary::article(self, index)
-    }
-    fn resource(&self, name: &str) -> Option<Vec<u8>> {
-        crate::resource::dictd_resource(self.index_path(), name)
-    }
-}
+// Format Dictionary impls live in their modules (v2).
 
 #[derive(Debug)]
 pub enum LoadError {
@@ -94,6 +145,7 @@ pub enum LoadError {
     Stardict(StardictError),
     Dictd(DictdError),
     Aard(AardError),
+    Bgl(BglError),
 }
 
 impl fmt::Display for LoadError {
@@ -105,6 +157,7 @@ impl fmt::Display for LoadError {
             LoadError::Stardict(e) => write!(f, "{e}"),
             LoadError::Dictd(e) => write!(f, "{e}"),
             LoadError::Aard(e) => write!(f, "{e}"),
+            LoadError::Bgl(e) => write!(f, "{e}"),
         }
     }
 }
@@ -119,14 +172,16 @@ pub fn load_dictionary(path: &Path) -> Result<Box<dyn Dictionary>, LoadError> {
         "ifo" => Ok(Box::new(StardictDictionary::load(path).map_err(LoadError::Stardict)?)),
         "index" => Ok(Box::new(DictdDictionary::load(path).map_err(LoadError::Dictd)?)),
         "aar" => Ok(Box::new(AardDictionary::load(path).map_err(LoadError::Aard)?)),
+        "bgl" => Ok(Box::new(BglDictionary::load(path).map_err(LoadError::Bgl)?)),
         _ => Err(LoadError::UnsupportedFormat(path.to_path_buf())),
     }
 }
 
 /// File dialog filters for all supported dictionary descriptor files.
 pub const DICTIONARY_FILTERS: &[(&str, &[&str])] = &[
-    ("Dictionaries (*.ifo, *.index, *.aar)", &["ifo", "index", "aar"]),
+    ("Dictionaries (*.ifo, *.index, *.aar, *.bgl)", &["ifo", "index", "aar", "bgl"]),
     ("StarDict (*.ifo)", &["ifo"]),
     ("Dictd (*.index)", &["index"]),
     ("Aard2 (*.aar)", &["aar"]),
+    ("Babylon (*.bgl)", &["bgl"]),
 ];

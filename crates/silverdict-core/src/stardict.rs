@@ -6,11 +6,12 @@
 
 use crate::folding;
 use crate::htmlescape;
-use flate2::read::GzDecoder;
+use crate::index_cache;
+use crate::{Article, ArticleKind, Bytes, Cancel, DictError, DictInfo, DictResult, Dictionary, EntryId, Hit, LookupMode, Query};
 use std::fmt;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum StardictError {
@@ -47,6 +48,39 @@ impl From<std::io::Error> for StardictError {
     fn from(e: std::io::Error) -> Self {
         StardictError::Io(e)
     }
+}
+
+/// Backing store for the .dict body: mmap for plain files (no RAM copy),
+/// decompressed Vec for `.dz`.
+#[derive(Debug)]
+enum DictBody {
+    Mapped(memmap2::Mmap),
+    Owned(Vec<u8>),
+}
+
+impl DictBody {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            DictBody::Mapped(m) => m,
+            DictBody::Owned(v) => v,
+        }
+    }
+}
+
+/// Opens the .dict body. Plain files are memory-mapped so their bytes are
+/// never copied into the heap; compressed ones are decompressed once.
+fn load_dict_body(path: &Path) -> Result<DictBody, StardictError> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "dz" || ext == "gz" {
+        return Ok(DictBody::Owned(read_maybe_compressed(path)?));
+    }
+    let file = fs::File::open(path)?;
+    // SAFETY: the mapping is read-only and the file is not modified while the
+    // dictionary is open (dictionary paths are treated as immutable data).
+    let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| {
+        StardictError::Corrupt(format!("cannot map {}: {e}", path.display()))
+    })?;
+    Ok(DictBody::Mapped(map))
 }
 
 /// Parsed contents of an .ifo file.
@@ -127,33 +161,18 @@ fn parse_u32(path: &Path, line: &str) -> Result<u32, StardictError> {
 
 /// Reads a possibly-gzipped companion file into memory.
 fn read_maybe_compressed(path: &Path) -> Result<Vec<u8>, StardictError> {
-    let raw = fs::read(path)?;
-    let name = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if name == "gz" || name == "dz" {
-        let mut out = Vec::with_capacity(raw.len() * 4);
-        GzDecoder::new(&raw[..]).read_to_end(&mut out).map_err(|e| {
-            StardictError::Corrupt(format!("cannot decompress {}: {e}", path.display()))
-        })?;
-        Ok(out)
-    } else {
-        Ok(raw)
-    }
+    index_cache::read_maybe_compressed_cached(path).map_err(|e| {
+        StardictError::Corrupt(format!("cannot read {}: {e}", path.display()))
+    })
 }
 
 #[derive(Debug)]
 struct Entry {
     headword: String,
-    folded: String,
     offset: u32,
     size: u32,
     /// Original position in the .idx file (.syn references this order).
     file_index: usize,
-}
-
-impl Entry {
-    fn sort_key(&self) -> &str {
-        &self.folded
-    }
 }
 
 /// A raw (offset, size) pair read from .idx/.syn.
@@ -225,11 +244,12 @@ pub struct StardictDictionary {
     ifo: Ifo,
     pub ifo_path: PathBuf,
     name: String,
-    dict_data: Vec<u8>,
+    dict_data: DictBody,
     /// Entries sorted by folded headword.
     entries: Vec<Entry>,
     /// Lookup table (folded word -> index into `entries`), sorted, including synonyms.
     lookup: Vec<(String, usize)>,
+    info: DictInfo,
 }
 
 impl StardictDictionary {
@@ -266,18 +286,24 @@ impl StardictDictionary {
         let idx_data = read_maybe_compressed(&idx_path)?;
         let raw = parse_idx(&idx_data);
 
-        let mut entries: Vec<Entry> = raw
+        // Fold once for sorting only; the folded string is not retained, which
+        // saves one String allocation per headword.
+        let mut decorated: Vec<(String, Entry)> = raw
             .into_iter()
             .enumerate()
-            .map(|(file_index, raw_entry)| Entry {
-                folded: folding::apply(&raw_entry.word, false),
-                headword: raw_entry.word,
-                offset: raw_entry.offset,
-                size: raw_entry.size,
-                file_index,
+            .map(|(file_index, raw_entry)| {
+                let folded = folding::apply(&raw_entry.word, false);
+                let entry = Entry {
+                    headword: raw_entry.word,
+                    offset: raw_entry.offset,
+                    size: raw_entry.size,
+                    file_index,
+                };
+                (folded, entry)
             })
             .collect();
-        entries.sort_by(|a, b| a.sort_key().cmp(b.sort_key()));
+        decorated.sort_by(|a, b| a.0.cmp(&b.0));
+        let entries: Vec<Entry> = decorated.into_iter().map(|(_, e)| e).collect();
 
         // .syn references articles by their position in the .idx file.
         let mut by_file_index = vec![0usize; entries.len()];
@@ -285,26 +311,56 @@ impl StardictDictionary {
             by_file_index[e.file_index] = sorted_pos;
         }
 
-        let dict_data = read_maybe_compressed(&dict_path)?;
+        let dict_data = load_dict_body(&dict_path)?;
 
-        // Build lookup table: (folded, entry_index), sorted.
-        let mut lookup: Vec<(String, usize)> = entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.folded.clone(), i))
-            .collect();
-
-        if let Some(syn_path) = syn_path {
-            if ifo.synwordcount > 0 {
-                let syn_data = read_maybe_compressed(&syn_path)?;
-                for (word, index) in parse_syn(&syn_data) {
-                    if let Some(&entry_index) = by_file_index.get(index as usize) {
-                        lookup.push((folding::apply(&word, false), entry_index));
+        // Build lookup table: (folded, entry_index), sorted. Try on-disk cache.
+        let cache_key_src: Vec<&Path> = {
+            let mut v = vec![idx_path.as_path()];
+            if let Some(ref sp) = syn_path { v.push(sp.as_path()); }
+            v
+        };
+        let lookup = if let Ok(ck) = index_cache::CacheKey::for_paths(&cache_key_src) {
+            if let Some(cached) = index_cache::load_with_key(&idx_path, &ck) {
+                cached
+            } else {
+                let mut lookup: Vec<(String, usize)> = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| (folding::apply(&e.headword, false), i))
+                    .collect();
+                if let Some(ref syn_path) = syn_path {
+                    if ifo.synwordcount > 0 {
+                        let syn_data = read_maybe_compressed(syn_path)?;
+                        for (word, index) in parse_syn(&syn_data) {
+                            if let Some(&entry_index) = by_file_index.get(index as usize) {
+                                lookup.push((folding::apply(&word, false), entry_index));
+                            }
+                        }
+                    }
+                }
+                lookup.sort_by(|a, b| a.0.cmp(&b.0));
+                index_cache::save_with_key(&idx_path, &ck, &lookup);
+                lookup
+            }
+        } else {
+            let mut lookup: Vec<(String, usize)> = entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (folding::apply(&e.headword, false), i))
+                .collect();
+            if let Some(ref syn_path) = syn_path {
+                if ifo.synwordcount > 0 {
+                    let syn_data = read_maybe_compressed(syn_path)?;
+                    for (word, index) in parse_syn(&syn_data) {
+                        if let Some(&entry_index) = by_file_index.get(index as usize) {
+                            lookup.push((folding::apply(&word, false), entry_index));
+                        }
                     }
                 }
             }
-        }
-        lookup.sort_by(|a, b| a.0.cmp(&b.0));
+            lookup.sort_by(|a, b| a.0.cmp(&b.0));
+            lookup
+        };
 
         let name = if ifo.bookname.is_empty() {
             stem.to_string()
@@ -312,7 +368,14 @@ impl StardictDictionary {
             ifo.bookname.clone()
         };
 
-        Ok(Self { ifo, ifo_path: ifo_path.to_path_buf(), name, dict_data, entries, lookup })
+        let info = DictInfo {
+            id: name.clone(),
+            name: name.clone(),
+            description: ifo.description.clone(),
+            word_count: entries.len(),
+            ..Default::default()
+        };
+        Ok(Self { ifo, ifo_path: ifo_path.to_path_buf(), name, dict_data, entries, lookup, info })
     }
 
     pub fn name(&self) -> &str {
@@ -365,7 +428,7 @@ impl StardictDictionary {
         };
         let start = entry.offset as usize;
         let end = start.saturating_add(entry.size as usize);
-        let Some(body) = self.dict_data.get(start..end) else {
+        let Some(body) = self.dict_data.as_slice().get(start..end) else {
             return format!(
                 "<div class=\"sdct_m\"><b>Incorrect offset in .dict (entry {})</b></div>",
                 htmlescape::escape(&entry.headword)
@@ -537,4 +600,45 @@ fn pango_to_html(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+impl Dictionary for StardictDictionary {
+    fn info(&self) -> DictInfo {
+        self.info.clone()
+    }
+
+    fn lookup(&self, q: &Query, cancel: &dyn Cancel) -> DictResult<Vec<Hit>> {
+        if cancel.is_cancelled() {
+            return Err(DictError::Cancelled);
+        }
+        let hits = match q.mode {
+            LookupMode::Prefix => self
+                .search_prefix(&q.folded, q.max)
+                .into_iter()
+                .flat_map(|hw| {
+                    self.lookup_exact(&hw)
+                        .into_iter()
+                        .map(move |idx| Hit { headword: hw.clone(), entry: EntryId(idx as u64) })
+                })
+                .collect(),
+            LookupMode::Exact => self
+                .lookup_exact(&q.text)
+                .into_iter()
+                .map(|idx| Hit { headword: q.text.clone(), entry: EntryId(idx as u64) })
+                .collect(),
+        };
+        Ok(hits)
+    }
+
+    fn article(&self, id: EntryId) -> DictResult<Article> {
+        Ok(Article {
+            html: StardictDictionary::article(self, id.0 as usize),
+            css: None,
+            kind: ArticleKind::Html,
+        })
+    }
+
+    fn resource(&self, name: &str) -> DictResult<Option<Bytes>> {
+        Ok(crate::resource::stardict_resource(self.ifo_path(), name).map(|v| Arc::<[u8]>::from(v)))
+    }
 }

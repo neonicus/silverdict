@@ -319,3 +319,30 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod img_tests {
+    use super::*;
+
+    #[test]
+    fn bres_image_becomes_segment() {
+        let segs = parse_article(r#"<h3>apple</h3><div class="bgl"><img src="bres://9B74BD17.jpg"></div>"#);
+        let imgs: Vec<&str> = segs.iter().filter_map(|s| match s {
+            Seg::Image(src) => Some(src.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(imgs, vec!["bres://9B74BD17.jpg"], "segs: {segs:?}");
+    }
+}
+
+#[cfg(test)]
+mod img_tests2 {
+    use super::*;
+    #[test]
+    fn bgl_article_yields_image() {
+        let html = r#"<h3>apple</h3><div class="bgl"><img src="bres://9B74BD17.jpg"></div>"#;
+        let segs = parse_article(html);
+        let imgs: Vec<&str> = segs.iter().filter_map(|s| match s { Seg::Image(i) => Some(i.as_str()), _ => None }).collect();
+        assert_eq!(imgs.len(), 1, "segs={segs:?}");
+    }
+}
